@@ -11,6 +11,15 @@ export class RequestFailure extends Error {
   }
 }
 
+/**
+ * A Supabase project over its plan answers everything with 402. The sign-in library takes that as a refusal
+ * and deletes the saved login, locking the phone out until the project is back. Call it the outage it is.
+ */
+export async function authFetch(input: RequestInfo | URL, init?: RequestInit) {
+  const response = await fetch(input, init);
+  return response.status === 402 ? new Response(null, { status: 503 }) : response;
+}
+
 const clients = new Map<string, SupabaseClient>();
 const SAVED_ACCOUNTS = "portable-pos-saved-accounts";
 export const accountsEnabled = Boolean(
@@ -29,13 +38,16 @@ export function authClient(slot = "") {
     );
   let client = clients.get(slot);
   if (!client) {
-    client = createClient(url, key, slot ? {
-      auth: {
-        storageKey: "portable-pos-auth-" + slot,
-        detectSessionInUrl: false,
-        autoRefreshToken: false,
-      },
-    } : undefined);
+    client = createClient(url, key, {
+      global: { fetch: authFetch },
+      ...(slot ? {
+        auth: {
+          storageKey: "portable-pos-auth-" + slot,
+          detectSessionInUrl: false,
+          autoRefreshToken: false,
+        },
+      } : {}),
+    });
     clients.set(slot, client);
   }
   return client;

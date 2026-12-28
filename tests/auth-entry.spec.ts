@@ -1373,3 +1373,73 @@ test("offline till opening, menu, float, settings and closing survive reload and
   expect(sent).toHaveLength(6);
   expect(sent[0]).toBe(sent[1]);
 });
+
+test("a restricted Supabase project keeps the till signed in, and receipt photos load only when opened", async ({ page }) => {
+  test.skip(!process.env.POS_TEST_MOCK_AUTH, "Use a local app started with test Supabase settings and set POS_TEST_MOCK_AUTH=1.");
+  test.setTimeout(90000);
+  const snapshot = teamSnapshot();
+  const business = snapshot.business!;
+  snapshot.menu = [{ id: "tea", name: "Tea", category: "Drinks", price: 10000, groups: [] }];
+  const till = { ...newShift("another-phone", business.id, 1, 10000, snapshot.menu, { ...business.settings, currency: business.currency }), bookingId: undefined };
+  const proof = "/api/proofs/" + crypto.randomUUID();
+  const sale = { ...makeSale({ id: crypto.randomUUID(), shift: till, sequence: 1, cart: [{ productId: "tea", quantity: 1, optionIds: [] }],
+    soldOut: [], tender: "gcash", received: 10000, createdAt: new Date().toISOString() }), proofs: [proof] };
+  const boothPhoto = "/api/proofs/" + crypto.randomUUID();
+  const closed = { ...till, id: crypto.randomUUID(), number: 2, bookingId: shiftId, closedAt: new Date().toISOString(), countedCash: 10000, difference: 0, openingPhotos: [boothPhoto] };
+  const today = snapshot.bookings![0];
+  today.startsAt = new Date(Date.now() - 2 * 3600000).toISOString();
+  today.endsAt = new Date(Date.now() - 3600000).toISOString();
+  today.tillClosed = true;
+  let restricted = false, photos = 0, booth = 0;
+  await mockAuth(page);
+  await page.route("**/auth/v1/**", (route) => restricted && route.request().method() !== "OPTIONS"
+    ? route.fulfill({ status: 402, headers: authHeaders, json: { message: "Service for this project is restricted" } }) : route.fallback());
+  await page.route("**/api/pos", (route) => restricted
+    ? route.fulfill({ status: 503, json: { error: "The account service could not be reached. Try again." } })
+    : route.fulfill({ json: { ...snapshot, onboardingComplete: true, shift: till, shifts: [till, closed], sales: [sale] } }));
+  await page.route("**/api/proofs/*", (route) => {
+    if (route.request().url().endsWith(boothPhoto)) booth++;
+    // The first try at the receipt photo fails, as on a bad connection.
+    else if (++photos === 1) return route.abort("connectionreset");
+    return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") });
+  });
+  await page.goto(appUrl);
+  await enterCredentials(page);
+  await page.locator("button[type=submit]").click();
+  const tea = page.getByRole("button", { name: /^(Add )?Tea/ }).first();
+  await expect(tea).toBeVisible();
+  await page.getByRole("button", { name: "Sales", exact: true }).click();
+  const receipt = page.getByRole("button", { name: /GCash/i }).filter({ hasText: "100" }).first();
+  await expect(receipt).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(photos).toBe(0);
+  await receipt.click();
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Proof photo 1" })).toBeVisible();
+  expect(photos).toBe(2);
+  await page.keyboard.press("Escape");
+
+  // Booth photos wait until someone scrolls to them.
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.getByRole("button", { name: "Shifts", exact: true }).click();
+  await page.getByRole("button", { name: /Saturday market/ }).first().click();
+  const section = page.getByRole("region", { name: "Opening booth photos", exact: true });
+  await expect(section).toBeAttached();
+  await page.waitForTimeout(1000);
+  expect(booth).toBe(0);
+  await section.scrollIntoViewIfNeeded();
+  await expect(section.getByRole("button", { name: "View opening booth photos 1", exact: true })).toBeVisible();
+  expect(booth).toBe(1);
+
+  restricted = true;
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      const saved = JSON.parse(localStorage.getItem(key)?.startsWith("{") ? localStorage.getItem(key)! : "{}");
+      if (saved.refresh_token) localStorage.setItem(key, JSON.stringify({ ...saved, expires_at: 1 }));
+    }
+  });
+  await page.reload();
+  await expect(tea).toBeVisible({ timeout: 45000 });
+  await expect(page.getByLabel("Password", { exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => Object.values(localStorage).some((value) => value.includes("refresh_token")))).toBe(true);
+});

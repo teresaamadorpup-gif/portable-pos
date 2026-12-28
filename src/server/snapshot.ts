@@ -97,16 +97,21 @@ export function presentExpense(row: typeof expenses.$inferSelect): Expense {
 }
 
 const { menuHistory: _history, menu: _menu, ...tillColumns } = getTableColumns(shifts);
-/** A running till's earlier menus are only read for what each item used up, so skip prices, options and photos. */
-const runningColumns = {
+/**
+ * A till without its menu history, which keeps a whole menu for every edit and grows to hundreds of KB.
+ * One revision stands in for all of them: the latest id, and what each item used up when the till first
+ * had it. That is everything presentShift reads. Sales priced on an earlier menu load the history itself.
+ */
+export const runningColumns = {
   ...tillColumns,
   menu: shifts.menu,
-  menuHistory: sql`(
-    select coalesce(jsonb_agg(jsonb_build_object('id', revision->'id', 'appliedAt', revision->'appliedAt', 'previousMenu', (
-      select coalesce(jsonb_agg(jsonb_build_object('id', item->'id', 'stock', item->'stock', 'uses', item->'uses') order by at), '[]')
-      from jsonb_array_elements(revision->'previousMenu') with ordinality items(item, at)
-    )) order by n), '[]')
-    from jsonb_array_elements(${shifts.menuHistory}) with ordinality revisions(revision, n))`.mapWith(shifts.menuHistory),
+  menuHistory: sql`case when jsonb_array_length(${shifts.menuHistory}) = 0 then '[]'::jsonb else jsonb_build_array(jsonb_build_object(
+    'id', ${shifts.menuHistory}->-1->'id', 'appliedAt', ${shifts.menuHistory}->-1->'appliedAt', 'previousMenu', (
+      select coalesce(jsonb_agg(first.item), '[]') from (
+        select distinct on (item->>'id') jsonb_build_object('id', item->'id', 'stock', item->'stock', 'uses', item->'uses') as item
+        from jsonb_array_elements(${shifts.menuHistory}) with ordinality revisions(revision, n)
+          cross join jsonb_array_elements(revision->'previousMenu') with ordinality items(item, at)
+        order by item->>'id', n, at) first))) end`.mapWith(shifts.menuHistory),
 };
 /** A closed till's report needs no menu beyond items that were counted themselves. */
 const closedColumns = {
@@ -310,7 +315,8 @@ export async function snapshot(
     .where(and(eq(bookings.businessId, business.id), gte(bookings.endsAt, since)))
     .orderBy(bookings.startsAt, bookings.id)
     .limit(1000);
-  const recentTillBookingIds = [...running, ...closed].flatMap((shift) => shift.bookingId ? [shift.bookingId] : []);
+  const loaded = new Set(recentBookings.map((booking) => booking.id));
+  const recentTillBookingIds = [...running, ...closed].flatMap((shift) => shift.bookingId && !loaded.has(shift.bookingId) ? [shift.bookingId] : []);
   const otherBookings = await tx.select().from(bookings).where(and(eq(bookings.businessId, business.id), or(
     inArray(bookings.id, recentTillBookingIds),
     and(

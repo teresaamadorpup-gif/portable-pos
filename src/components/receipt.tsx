@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, CloudOff } from "lucide-react";
 import type { Business, Sale, Shift } from "@/lib/types";
 import { ItemPreview } from "./item-preview";
-import { errorText, Money, Sheet, useProof, usePin } from "./ui";
+import { errorText, Money, Sheet, useProof, usePin, useSameList } from "./ui";
 import { blocked } from "@/lib/reject";
 import { saleDiscounts } from "@/lib/domain";
 import { PaymentMethodIcon } from "./payment-method-icon";
@@ -62,8 +62,10 @@ export function PhotoViewer({ photos, initialIndex, title, onClose }: {
 }
 
 /** Proof photos kept with a sale. Only people on the business can load them. */
-function Proofs({ urls }: { urls: string[] }) {
+function Proofs({ urls: current }: { urls: string[] }) {
   const load = useProof();
+  const urls = useSameList(current);
+  const [attempt, setAttempt] = useState(0);
   const [shown, setShown] = useState<(string | null)[]>([]);
   const [open, setOpen] = useState<number | null>(null);
   useEffect(() => {
@@ -83,7 +85,7 @@ function Proofs({ urls }: { urls: string[] }) {
       alive = false;
       made.forEach((u) => URL.revokeObjectURL(u));
     };
-  }, [urls, load]);
+  }, [urls, load, attempt]);
   const photos = shown.flatMap((src, i) => src ? [{ src, alt: "Proof photo " + (i + 1) }] : []);
   return (
     <div className="stack gap-10">
@@ -94,10 +96,10 @@ function Proofs({ urls }: { urls: string[] }) {
             <button key={u} type="button" className="proof-thumb" aria-haspopup="dialog" onClick={() => setOpen(shown.slice(0, i).filter(Boolean).length)}>
               <img src={shown[i]!} alt={"Proof photo " + (i + 1)} />
             </button>
+          ) : shown.length ? (
+            <button key={u} type="button" className="proof-thumb empty" onClick={() => { setShown([]); setAttempt(attempt + 1); }}>Try again</button>
           ) : (
-            <span key={u} className="proof-thumb empty">
-              {shown.length ? "Not available" : "Loading…"}
-            </span>
+            <span key={u} className="proof-thumb empty">Loading…</span>
           ),
         )}
       </div>

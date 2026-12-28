@@ -17,7 +17,8 @@ export async function authenticatedOwner(request: Request) {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data, error } = await auth.auth.getUser(bearer);
-  if (error && (isAuthRetryableFetchError(error) || (error.status ?? 500) >= 500))
+  // 402 is the whole project over its plan, not a problem with this person's login.
+  if (error && (isAuthRetryableFetchError(error) || error.status === 402 || (error.status ?? 500) >= 500))
     throw new RegisterError(
       503,
       "The account service could not be reached. Try again.",

@@ -1,4 +1,4 @@
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { SHIFT_CODE, shortCode, TEAM_CODE } from "../lib/join-link";
 import type { LinkPreview } from "../lib/types";
 import { getDb } from "./db";
@@ -10,11 +10,19 @@ import { bookings, businesses, members } from "./schema";
  * an invite, and where and when a shared shift is. Never pay, rent, quotas, emails or teammates.
  */
 
-function brandOf(row: typeof businesses.$inferSelect): LinkPreview["business"] {
-  const logo = row.settings?.logo;
-  const brand = row.settings?.brand;
+/** Only what a preview shows. A whole business row carries its menu and settings, about 25 KB. */
+const brandColumns = {
+  id: businesses.id,
+  ownerId: businesses.ownerId,
+  name: businesses.name,
+  timeZone: businesses.timeZone,
+  logo: sql<string | null>`${businesses.settings}->>'logo'`,
+  brand: sql<string | null>`${businesses.settings}->>'brand'`,
+};
+
+function brandOf({ name, logo, brand }: { name: string; logo: string | null; brand: string | null }): LinkPreview["business"] {
   return {
-    name: row.name,
+    name,
     ...(logo ? { logo } : {}),
     ...(brand && /^#[0-9a-f]{6}$/i.test(brand) ? { brand } : {}),
   };
@@ -24,13 +32,13 @@ function brandOf(row: typeof businesses.$inferSelect): LinkPreview["business"] {
 export async function invitePreview(code: string): Promise<LinkPreview | null> {
   const db = getDb();
   const [row] = await db
-    .select({ member: members, business: businesses })
+    .select({ member: { userId: members.userId, name: members.name, owner: members.owner }, business: brandColumns })
     .from(members)
     .innerJoin(businesses, eq(businesses.id, members.businessId))
     .where(eq(members.inviteCode, code));
   if (row?.member.userId) return null;
   const business = row?.business ??
-    (await db.select().from(businesses).where(eq(businesses.teamInviteCode, code)))[0];
+    (await db.select(brandColumns).from(businesses).where(eq(businesses.teamInviteCode, code)))[0];
   if (!business) return null;
   const [owner] = await db
     .select({ name: members.name })
@@ -55,14 +63,18 @@ export async function shiftPreview(code: string): Promise<LinkPreview | null> {
   if (code.length !== TEAM_CODE + SHIFT_CODE) return null;
   const team = code.slice(0, TEAM_CODE);
   const shift = code.slice(TEAM_CODE);
-  const rows = await getDb()
-    .select({ booking: bookings, business: businesses })
+  const db = getDb();
+  const upcoming = await db
+    .select({ id: bookings.id, businessId: bookings.businessId })
+    .from(bookings)
+    .where(gt(bookings.endsAt, new Date(Date.now() - 86_400_000).toISOString()));
+  const match = upcoming.find((b) => shortCode(b.id, SHIFT_CODE) === shift && shortCode(b.businessId, TEAM_CODE) === team);
+  if (!match) return null;
+  const [row] = await db
+    .select({ booking: bookings, business: brandColumns })
     .from(bookings)
     .innerJoin(businesses, eq(businesses.id, bookings.businessId))
-    .where(gt(bookings.endsAt, new Date(Date.now() - 86_400_000).toISOString()));
-  const row = rows.find(
-    (r) => shortCode(r.booking.id, SHIFT_CODE) === shift && shortCode(r.business.id, TEAM_CODE) === team,
-  );
+    .where(eq(bookings.id, match.id));
   if (!row) return null;
   const b = row.booking;
   return {

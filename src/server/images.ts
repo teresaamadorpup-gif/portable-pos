@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { ensure } from "./errors";
@@ -25,9 +26,11 @@ export async function saveImage(actor: Actor, type: string, data: Buffer, proof 
     const id = requestedId ?? crypto.randomUUID();
     ensure(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id), "Invalid photo identifier.");
     if (requestedId) {
-      const [prior] = await tx.select().from(images).where(eq(images.id, id));
+      // A retry sends the same photo again. Compare fingerprints, so the stored one stays in the database.
+      const [prior] = await tx.select({ businessId: images.businessId, userId: images.userId, type: images.type, private: images.private,
+        hash: sql<string>`encode(sha256(${images.data}), 'hex')` }).from(images).where(eq(images.id, id));
       if (prior) {
-        ensure((prior.businessId === access.business.id || prior.userId === actor.id) && prior.type === type && prior.private === proof && prior.data.equals(data), "Photo identifier already in use.", 409);
+        ensure((prior.businessId === access.business.id || prior.userId === actor.id) && prior.type === type && prior.private === proof && prior.hash === createHash("sha256").update(data).digest("hex"), "Photo identifier already in use.", 409);
         return (proof ? "/api/proofs/" : "/api/images/") + id;
       }
     }
@@ -47,10 +50,16 @@ export async function saveImage(actor: Actor, type: string, data: Buffer, proof 
   });
 }
 
+/** Postgres sends raw bytes as hex, twice their size. Base64 adds a third instead. */
+const photoColumns = {
+  type: images.type,
+  data: sql<Buffer>`encode(${images.data}, 'base64')`.mapWith((text: string) => Buffer.from(text, "base64")),
+};
+
 export async function readImage(id: string) {
   if (!/^[0-9a-f-]{36}$/.test(id)) return null;
   const [row] = await getDb()
-    .select({ type: images.type, data: images.data })
+    .select(photoColumns)
     .from(images)
     .where(and(eq(images.id, id), eq(images.private, false)));
   return row ?? null;
@@ -63,7 +72,7 @@ export async function readImage(id: string) {
 export async function readProof(actor: Actor, id: string) {
   if (!/^[0-9a-f-]{36}$/.test(id)) return null;
   const [row] = await getDb()
-    .select({ type: images.type, data: images.data })
+    .select(photoColumns)
     .from(images)
     .where(and(
       eq(images.id, id),

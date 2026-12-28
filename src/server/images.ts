@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { ensure } from "./errors";
 import { images, members } from "./schema";
 import { resolveAccess, type Actor } from "./team";
-import { MAX_EVIDENCE_PHOTO_BYTES, MAX_PUBLIC_PHOTO_BYTES } from "../lib/photo-limits";
+import { EVIDENCE_PHOTO_HOURS, MAX_EVIDENCE_PHOTO_BYTES, MAX_PUBLIC_PHOTO_BYTES } from "../lib/photo-limits";
 
 const types = ["image/jpeg", "image/webp", "image/png"];
 export const maxImageBytes = MAX_PUBLIC_PHOTO_BYTES;
@@ -27,10 +27,13 @@ export async function saveImage(actor: Actor, type: string, data: Buffer, proof 
     ensure(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id), "Invalid photo identifier.");
     if (requestedId) {
       // A retry sends the same photo again. Compare fingerprints, so the stored one stays in the database.
+      // The lock keeps the clean-up below from taking it meanwhile.
       const [prior] = await tx.select({ businessId: images.businessId, userId: images.userId, type: images.type, private: images.private,
-        hash: sql<string>`encode(sha256(${images.data}), 'hex')` }).from(images).where(eq(images.id, id));
+        hash: sql<string>`encode(sha256(${images.data}), 'hex')` }).from(images).where(eq(images.id, id)).for("update");
       if (prior) {
         ensure((prior.businessId === access.business.id || prior.userId === actor.id) && prior.type === type && prior.private === proof && prior.hash === createHash("sha256").update(data).digest("hex"), "Photo identifier already in use.", 409);
+        // The till change that uses this photo hasn't arrived yet, so its 24 hours start again.
+        if (proof) await tx.update(images).set({ createdAt: new Date().toISOString() }).where(eq(images.id, id));
         return (proof ? "/api/proofs/" : "/api/images/") + id;
       }
     }
@@ -48,6 +51,19 @@ export async function saveImage(actor: Actor, type: string, data: Buffer, proof 
     });
     return (proof ? "/api/proofs/" : "/api/images/") + id;
   });
+}
+
+/**
+ * Delete receipt, proof and booth photos a day after they upload, so the free database doesn't fill
+ * up. This can't be undone. Photos that belong to a person (IDs, faces) and public ones always stay.
+ */
+export async function purgeOldProofs(limit = 50) {
+  const db = getDb();
+  const old = db.select({ id: images.id }).from(images)
+    .where(and(eq(images.private, true), isNull(images.userId), isNull(images.memberId),
+      lt(images.createdAt, sql`now() - make_interval(hours => ${EVIDENCE_PHOTO_HOURS})`)))
+    .orderBy(images.createdAt).limit(limit).for("update", { skipLocked: true });
+  await db.delete(images).where(inArray(images.id, old));
 }
 
 /** Postgres sends raw bytes as hex, twice their size. Base64 adds a third instead. */

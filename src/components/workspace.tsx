@@ -20,6 +20,7 @@ import { OfflineBanner, SyncBanner, ReviewCommand } from "./register-banners";
 import { buzz, CelebrateProvider, ConfirmSheet, FacesProvider, facesOf, Notice, PhotoProvider, PinProvider, ProfileLinkProvider, ProofProvider, Toast } from "./ui";
 import { installRejects, onReject } from "@/lib/reject";
 import { blobToDataUrl, compressPhoto, dataUrlToBlob } from "@/lib/photo";
+import { EVIDENCE_PHOTO_HOURS, PhotoGone } from "@/lib/photo-limits";
 import { accountSession, accountsEnabled, api, authClient, authForUser, checkRegister, checkSavedLogin, forgetAccount, loadBookingRecords, parseKey, proofBlob, registerKey, rememberAccount, RequestFailure, savedAccounts, uploadImage, type SavedAccount } from "@/lib/client";
 import {
   beginClose,
@@ -268,6 +269,7 @@ export function Workspace() {
   const businessId = state?.business?.id;
   const historyRequests = useRef(new Map<string, Promise<BookingRecords>>());
   const photoRequests = useRef(new Map<string, Promise<Blob>>());
+  const gonePhotos = useRef(new Set<string>());
   const bookingRecords = useCallback(async (bookingId: string, kind: BookingRecordKind, amount: number, cached = false) => {
     if (!key || !businessId) throw Error("Register unavailable.");
     const resource = "booking:" + bookingId + ":" + kind;
@@ -290,14 +292,22 @@ export function Workspace() {
     if (!key || !businessId) throw Error("Register unavailable.");
     const saved = await readDownload<Blob>(key, businessId, url);
     if (saved) return saved;
+    // A booth photo has its address before it uploads. Until then it's only in the waiting till change.
+    const photoId = url.split("/").at(-1)!;
+    for (const event of (await loadRegister(key)).pending)
+      if (event.type === "command" && event.photos?.[photoId]) return dataUrlToBlob(event.photos[photoId]);
+    const id = JSON.stringify([key, businessId, url]);
+    if (gonePhotos.current.has(id)) throw new PhotoGone();
     if (!navigator.onLine) throw Error("Connect to see this photo. It hasn't been opened on this phone yet.");
     // Screens ask again after every sync, which on a slow connection can be before the photo arrives.
-    const id = JSON.stringify([key, businessId, url]);
     let loading = photoRequests.current.get(id);
     if (!loading) {
       loading = proofBlob(registerKey(parseKey(key).userId, businessId), url).then(async (blob) => {
         await keepPhoto(key, businessId, url, blob);
         return blob;
+      }).catch((error) => {
+        if (error instanceof PhotoGone) gonePhotos.current.add(id);
+        throw error;
       }).finally(() => photoRequests.current.delete(id));
       photoRequests.current.set(id, loading);
     }
@@ -1478,7 +1488,7 @@ export function Workspace() {
       {confirmSignOut && (
         <ConfirmSheet
           title="Sign out?"
-          detail="You’ll need to sign in again to access this business on this device."
+          detail={`You’ll need to sign in again to access this business on this device. Receipt and booth photos older than ${EVIDENCE_PHOTO_HOURS} hours will be removed from it.`}
           confirmLabel="Sign out"
           onConfirm={signOut}
           onClose={() => setConfirmSignOut(false)}

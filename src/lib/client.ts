@@ -1,3 +1,4 @@
+import { PhotoGone } from "./photo-limits";
 import { createClient, isAuthRetryableFetchError, type SupabaseClient } from "@supabase/supabase-js";
 import { LoginExpired, loginDeadline } from "./login-session";
 import type { BookingRecordKind, BookingRecords, RegisterResponse, Revision, Sale } from "./types";
@@ -251,6 +252,7 @@ export async function proofBlob(key: string, url: string): Promise<Blob> {
   if (!/^\/api\/proofs\/[0-9a-f-]{36}$/.test(url)) throw Error("Invalid receipt photo.");
   const { headers } = await sessionFor(key, "see this photo");
   const response = await fetch(url, { headers, signal: AbortSignal.timeout(20000) });
+  if (response.status === 404) throw new PhotoGone();
   if (!response.ok) throw Error("The photo isn't available.");
   return response.blob();
 }

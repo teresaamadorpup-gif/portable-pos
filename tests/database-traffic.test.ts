@@ -5,7 +5,7 @@ import test from "node:test";
 import { makeSale } from "../src/lib/domain";
 import type { Product, RegisterResponse, Shift } from "../src/lib/types";
 import { getDb } from "../src/server/db";
-import { readImage, readProof, saveImage } from "../src/server/images";
+import { purgeOldProofs, readImage, readProof, saveImage } from "../src/server/images";
 import { shortCode, SHIFT_CODE, TEAM_CODE } from "../src/lib/join-link";
 import { shiftPreview } from "../src/server/link-preview";
 import { bookings, shifts } from "../src/server/schema";
@@ -145,6 +145,7 @@ test("everyday use reads little from the database", { skip, timeout: 120_000 }, 
   await saveImage(owner, "image/jpeg", photo, true, false, again);
   await cost("sending a 500 KB photo again", 40 * kb, () => saveImage(owner, "image/jpeg", photo, true, false, again));
   await assert.rejects(saveImage(owner, "image/jpeg", photo.subarray(1), true, false, again), { status: 409 });
+  await cost("clearing old photos", 2 * kb, () => purgeOldProofs());
   const picture = (await saveImage(owner, "image/jpeg", photo.subarray(0, 60 * kb))).split("/").at(-1)!;
   assert.ok((await cost("opening a 500 KB receipt photo", 700 * kb, () => readProof(owner, proof)))!.data.equals(photo));
   assert.ok((await cost("opening a 60 KB menu photo", 90 * kb, () => readImage(picture)))!.data.equals(photo.subarray(0, 60 * kb)));

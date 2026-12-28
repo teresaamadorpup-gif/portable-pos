@@ -13,6 +13,10 @@
   mask: none;
 }
 
+.proofs span:global(.proof-thumb) {
+  padding: 0 8px;
+}
+
 .proofs :global(.proof-thumb) {
   width: 112px;
   height: 84px;

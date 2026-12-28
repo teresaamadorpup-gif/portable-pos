@@ -23,6 +23,11 @@
   background: var(--surface-muted);
   color: var(--ink-secondary);
   font-size: 12px;
+  text-align: center;
+}
+
+span.thumbnail {
+  padding: 0 8px;
 }
 
 .choose {

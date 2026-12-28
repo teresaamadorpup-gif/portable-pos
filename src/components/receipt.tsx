@@ -7,6 +7,7 @@ import { ItemPreview } from "./item-preview";
 import { errorText, Money, Sheet, useProof, usePin, useSameList } from "./ui";
 import { blocked } from "@/lib/reject";
 import { saleDiscounts } from "@/lib/domain";
+import { PHOTO_GONE, PhotoGone } from "@/lib/photo-limits";
 import { PaymentMethodIcon } from "./payment-method-icon";
 import styles from "./receipt.module.css";
 
@@ -66,7 +67,8 @@ function Proofs({ urls: current }: { urls: string[] }) {
   const load = useProof();
   const urls = useSameList(current);
   const [attempt, setAttempt] = useState(0);
-  const [shown, setShown] = useState<(string | null)[]>([]);
+  // False once the server has deleted the photo, null when it only failed to load.
+  const [shown, setShown] = useState<(string | false | null)[]>([]);
   const [open, setOpen] = useState<number | null>(null);
   useEffect(() => {
     let alive = true;
@@ -78,7 +80,7 @@ function Proofs({ urls: current }: { urls: string[] }) {
             if (src.startsWith("blob:")) made.push(src);
             return src;
           })
-          .catch(() => null),
+          .catch((error) => error instanceof PhotoGone ? false : null),
       ),
     ).then((list) => alive && setShown(list));
     return () => {
@@ -94,8 +96,10 @@ function Proofs({ urls: current }: { urls: string[] }) {
         {urls.map((u, i) =>
           shown[i] ? (
             <button key={u} type="button" className="proof-thumb" aria-haspopup="dialog" onClick={() => setOpen(shown.slice(0, i).filter(Boolean).length)}>
-              <img src={shown[i]!} alt={"Proof photo " + (i + 1)} />
+              <img src={shown[i] || undefined} alt={"Proof photo " + (i + 1)} />
             </button>
+          ) : shown[i] === false ? (
+            <span key={u} className="proof-thumb empty">{PHOTO_GONE}</span>
           ) : shown.length ? (
             <button key={u} type="button" className="proof-thumb empty" onClick={() => { setShown([]); setAttempt(attempt + 1); }}>Try again</button>
           ) : (

@@ -1,5 +1,6 @@
 "use client";
 
+import { EVIDENCE_PHOTO_HOURS } from "@/lib/photo-limits";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
@@ -777,8 +778,9 @@ function MethodSheet({
           <span className="grow stack">
             <span className="strong">Require a payment photo</span>
             <span className="label">
-              The cashier takes a photo of the payment screen before the sale completes. It stays with the
-              receipt. Without this, the photo is optional.
+              The cashier takes a photo of the payment screen before the sale completes. It shows on the
+              receipt for {EVIDENCE_PHOTO_HOURS} hours, then it’s deleted. Save the shift report to keep it. Without
+              this, the photo is optional.
             </span>
           </span>
           <Switch checked={proof} label="Require a payment photo" onChange={setProof} />
@@ -1036,7 +1038,8 @@ function DiscountSheet({
           <span className="strong">Require a proof photo</span>
           <span className="label">
             For discounts that need an ID, like Senior or PWD. Checkout asks for a photo before the discount
-            applies, and keeps it with the receipt.
+            applies. It shows on the receipt for {EVIDENCE_PHOTO_HOURS} hours, then it’s deleted. Save the shift
+            report to keep it.
           </span>
         </span>
         <Switch checked={proof} label="Require a proof photo" onChange={setProof} />

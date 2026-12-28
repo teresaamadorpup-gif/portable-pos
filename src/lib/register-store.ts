@@ -329,7 +329,8 @@ export async function queueCommand(key: string, action: LocalAction) {
   const base = commandBase(action.action, business, initial.menu, initial.organizers ?? [],
     commandBookingIds(action).map((id) => initial.bookings?.find((b) => b.id === id)));
   const request: OfflineRequest = {
-    id: crypto.randomUUID(), at: new Date().toISOString(), businessId: business.id, memberId: me.memberId,
+    // The new business takes this id, so one already saved online isn't added again.
+    id: (action.action === "createBusiness" && action.id) || crypto.randomUUID(), at: new Date().toISOString(), businessId: business.id, memberId: me.memberId,
     deviceId: initial.deviceId, till: initial.shift?.id ?? null, command,
     ...(base === undefined ? {} : { before: await digest((await prepareCommandPhotos(base, scope)).value) }),
     ...(previous && { handoffShiftId: previous.id }),

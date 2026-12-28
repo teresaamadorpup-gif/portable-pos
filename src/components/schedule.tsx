@@ -1105,6 +1105,12 @@ export function BookingEditor({
       incentive: money(booking?.incentive),
     };
   });
+  // Kept while the form is open, so trying again after a lost reply sends the same shifts.
+  const [newIds] = useState(() => new Map<string, string>());
+  const newId = (day = "") => {
+    if (!newIds.has(day)) newIds.set(day, crypto.randomUUID());
+    return newIds.get(day)!;
+  };
   const [locating, setLocating] = useState(false);
   const [adding, setAdding] = useState(false);
   const [staffing, setStaffing] = useState<string | null>(null);
@@ -1157,10 +1163,10 @@ export function BookingEditor({
         if (bulk)
           await props.onAction({
             action: "bulkBookings",
-            bookings: days.map((day) => make(day, crypto.randomUUID())),
+            bookings: days.map((day) => make(day, newId(day))),
             pin,
           });
-        else await props.onAction({ action: "booking", booking: make(d.day, booking?.id ?? crypto.randomUUID()), pin });
+        else await props.onAction({ action: "booking", booking: make(d.day, booking?.id ?? newId()), pin });
       });
       if (done) {
         props.onSaved(bulk ? `Added ${days.length} shifts` : booking ? "Shift saved" : "Shift added");

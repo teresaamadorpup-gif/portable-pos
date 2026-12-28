@@ -4,7 +4,7 @@ import type { OwnerAction } from "./demo";
 import { planActions } from "./team";
 import { privateCommandPhotos } from "./booth-photos";
 
-export type LocalAction = OwnerAction | (Omit<Extract<OwnerAction, { action: "setup" }>, "action"> & { action: "createBusiness" }) | { action: "joinTill"; shiftId: string };
+export type LocalAction = OwnerAction | (Omit<Extract<OwnerAction, { action: "setup" }>, "action"> & { action: "createBusiness"; id?: string }) | { action: "joinTill"; shiftId: string };
 export const offlineActions: readonly string[] = [
   "open", "close", "joinTill", "adjustTill", "link", "linkBooking", "profile", "menu",
   "saveMenuCategory", "removeMenuCategories", "removeMenuItem", "restoreMenuItem", "mode",

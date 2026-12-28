@@ -254,6 +254,12 @@ async function syncRegister(
     return current;
   });
 }
+/** Keeps one id while the form is open, so trying again after a lost reply adds the same business. */
+function AddBusiness({ onSave, onCancel }: { onSave: (input: OwnerAction, id: string) => Promise<void>; onCancel: () => void }) {
+  const [id] = useState(() => crypto.randomUUID());
+  return <Setup adding onSave={(input) => onSave(input, id)} onSignOut={onCancel} />;
+}
+
 export function Workspace() {
   const [key, setKey] = useState<string | null>(null),
     [state, setState] = useState<RegisterState | null>(null);
@@ -998,17 +1004,16 @@ export function Workspace() {
     buzz.tick();
     await connect(destination.id, !destination.downloaded);
   }
-  async function addBusiness(input: OwnerAction) {
+  async function addBusiness(input: OwnerAction, id: string) {
     if (!key || key === DEMO) throw Error("Sign in to add a business.");
     if (input.action !== "setup") return;
     if (!navigator.onLine) {
       await locked("write-" + key, () => locked("sync-" + key, async () =>
-        show(key, (await queueCommand(key, { ...input, action: "createBusiness" })).state)));
+        show(key, (await queueCommand(key, { ...input, action: "createBusiness", id })).state)));
       resetNavigation({ tab: "settings" });
       setNotice("Business setup saved. It will appear in Businesses after sync.");
       return;
     }
-    const id = crypto.randomUUID();
     const next = registerKey(parseKey(key).userId, id);
     await locked("write-" + next, async () => {
       const data = await api(next, { ...input, id });
@@ -1183,7 +1188,7 @@ export function Workspace() {
       let page: React.ReactNode;
       switch (screen.tab) {
         case "add-business":
-          page = <Setup adding onSave={addBusiness} onSignOut={back} />;
+          page = <AddBusiness onSave={addBusiness} onCancel={back} />;
           break;
         case "schedule":
           page = screen.leaderboard ? (

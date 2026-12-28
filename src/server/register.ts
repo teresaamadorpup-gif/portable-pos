@@ -201,7 +201,7 @@ export async function runCommand(
       }
       if (cmd.action === "setup") {
         await tx.insert(businesses).values({ id: request.id, ownerId: actor.id, name: cmd.name, currency: cmd.currency,
-          timeZone: cmd.timeZone, pinHash: await hashPin(cmd.pin) });
+          timeZone: cmd.timeZone, pinHash: await hashPin(cmd.pin) }).onConflictDoNothing({ target: businesses.id });
         await resolveAccess(tx, { ...actor, businessId: request.id });
         return snapshot(access);
       }
@@ -215,9 +215,13 @@ export async function runCommand(
       const rows = bookingIds.length ? await tx.select().from(bookings)
         .where(and(eq(bookings.businessId, business.id), inArray(bookings.id, bookingIds))) : [];
       const found = new Map(rows.map((row) => [row.id, presentBooking(row)]));
-      const base = commandBase(cmd.action, { ...business, settings: business.settings ?? defaultSettings(business.currency) },
-        business.menu, business.organizers, bookingIds.map((id) => found.get(id)));
-      if (base !== undefined) ensure(request.before === await digest(base),
+      const baseWith = (list: Parameters<typeof commandBase>[4]) => commandBase(cmd.action,
+        { ...business, settings: business.settings ?? defaultSettings(business.currency) }, business.menu, business.organizers, list);
+      const base = baseWith(bookingIds.map((id) => found.get(id)));
+      const current = base !== undefined && await digest(base);
+      // The shift may already be saved exactly like this, by an online attempt whose reply was lost.
+      const alreadySaved = cmd.action === "booking" && current === await digest(baseWith([cmd.booking]));
+      if (current) ensure(alreadySaved || request.before === current,
         "Someone edited this business while you were offline. Review the latest version and reapply your change.", 409);
     }
     if (cmd.action === "bootstrap" || cmd.action === "setup" || cmd.action === "acceptInvite")

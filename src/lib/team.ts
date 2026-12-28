@@ -259,7 +259,8 @@ export function applyPlan(plan: Plan, me: Me, cmd: PlanCommand, now = Date.now()
       check(cmd.bookings.length <= 120, "Add up to 120 shifts at a time.");
       let next = plan;
       for (const input of cmd.bookings) {
-        check(!plan.bookings.some((b) => b.id === input.id), "Those shifts were already added.", 409);
+        // Sent again after a lost reply: this one is already on the schedule.
+        if (next.bookings.some((b) => b.id === input.id)) continue;
         const booking = { ...input, staff: staffFrom(input.staff, members) };
         checkBooking(booking, members);
         next = { ...next, bookings: [...next.bookings, booking] };

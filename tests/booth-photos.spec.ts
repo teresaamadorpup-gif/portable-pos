@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
+import { EVIDENCE_PHOTO_TARGET_BYTES } from "../src/lib/photo-limits";
 import type { RegisterState } from "../src/lib/types";
 
 test.use({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" });
@@ -133,12 +134,12 @@ test("booth photos are optional, removable, and reject non-images", async ({ pag
   await expect(page.getByRole("button", { name: /^Add Butter Croissant/ })).toBeVisible();
 });
 
-test("new evidence retains HD detail without enlarging small originals", async ({ page }) => {
+test("new evidence is saved at 1600 px without enlarging small originals or refusing busy ones", async ({ page }) => {
   await readyToOpen(page);
   const [large, small] = await page.evaluate(() => {
     return [3000, 200].map((width) => {
       const canvas = document.createElement("canvas");
-      canvas.width = width; canvas.height = Math.round(width * 2 / 3);
+      canvas.width = canvas.height = width;
       const ctx = canvas.getContext("2d")!;
       const pixels = ctx.createImageData(canvas.width, canvas.height);
       let seed = 12345;
@@ -157,10 +158,46 @@ test("new evidence retains HD detail without enlarging small originals", async (
   ]);
   const hd = photos.getByRole("button", { name: "View booth photos 1", exact: true }).locator("img");
   await expect(hd).toBeVisible();
-  expect(await hd.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight])).toEqual([2048, 1365]);
+  expect(await hd.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight])).toEqual([1600, 1600]);
   const bytes = await hd.evaluate((img: HTMLImageElement) => atob(img.src.split(",")[1]).length);
-  expect(bytes).toBeGreaterThan(400_000);
-  expect(bytes).toBeLessThan(2_000_000);
+  // Pure noise can't reach the target even at the lowest quality (about 490 KB, from 920 KB at the first). It is still kept.
+  expect(bytes).toBeGreaterThan(EVIDENCE_PHOTO_TARGET_BYTES);
+  expect(bytes).toBeLessThan(600_000);
   const original = photos.getByRole("button", { name: "View booth photos 2", exact: true }).locator("img");
   expect(await original.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(200);
+});
+
+test("a phone photo of a receipt is saved small enough for the free database", async ({ page }, testInfo) => {
+  await readyToOpen(page);
+  // A 12 MP camera shot: small print on creased paper, with sensor noise over all of it.
+  const receipt = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 3024; canvas.height = 4032;
+    const ctx = canvas.getContext("2d")!;
+    const table = ctx.createLinearGradient(0, 0, 3024, 4032);
+    table.addColorStop(0, "#7a5230"); table.addColorStop(1, "#3d2817");
+    ctx.fillStyle = table; ctx.fillRect(0, 0, 3024, 4032);
+    ctx.translate(1512, 2016); ctx.rotate(0.03); ctx.translate(-1512, -2016);
+    ctx.fillStyle = "#f3f0e8"; ctx.fillRect(420, 260, 2180, 3500);
+    ctx.fillStyle = "#26241f"; ctx.font = "58px monospace";
+    for (let line = 0; line < 40; line++) ctx.fillText(`${String(line + 1).padStart(2, "0")} Iced latte 16oz   x${line % 4 + 1}   PHP ${(145.5 + line * 7.25).toFixed(2)}`, 520, 420 + line * 80);
+    const pixels = ctx.getImageData(0, 0, 3024, 4032);
+    let seed = 12345;
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const grain = (seed >>> 16) % 17 - 8;
+      for (let c = 0; c < 3; c++) pixels.data[i + c] += grain;
+    }
+    ctx.putImageData(pixels, 0, 0);
+    return canvas.toDataURL("image/jpeg", 0.92).split(",")[1];
+  });
+  const photos = page.getByRole("region", { name: "Booth photos", exact: true });
+  await photos.getByLabel("Choose booth photos", { exact: true }).setInputFiles({ name: "receipt.jpg", mimeType: "image/jpeg", buffer: Buffer.from(receipt, "base64") });
+  const saved = photos.getByRole("button", { name: /^View booth photos/ }).locator("img");
+  await expect(saved).toBeVisible();
+  const [width, height, data] = await saved.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight, img.src.split(",")[1]] as const);
+  expect([width, height]).toEqual([1200, 1600]);
+  const bytes = Buffer.from(data, "base64");
+  await testInfo.attach("saved-receipt.jpg", { body: bytes, contentType: "image/jpeg" });
+  expect(bytes.length).toBeLessThanOrEqual(EVIDENCE_PHOTO_TARGET_BYTES);
 });

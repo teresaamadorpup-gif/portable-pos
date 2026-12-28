@@ -71,7 +71,7 @@ Settings › Business holds the logo and the theme: brand color (from the swatch
 
 ## Proof photos
 
-Checkout can ask for a photo before a sale completes. For a discount, switch on **Require a proof photo** (new PHP registers start with it on for Senior / PWD). For a non-cash method, switch on **Require a payment photo**. Without that, non-cash sales still offer an optional photo of the payment screen. Photos are kept on the phone with the sale and upload as private images before the sale syncs, so checkout works offline. They're served from `/api/proofs/<id>` only to signed-in people on that business, and they show under the receipt. The phone that took a photo keeps it. Other phones download it the first time someone opens it, then keep it for offline use too.
+Checkout can ask for a photo before a sale completes. For a discount, switch on **Require a proof photo** (new PHP registers start with it on for Senior / PWD). For a non-cash method, switch on **Require a payment photo**. Without that, non-cash sales still offer an optional photo of the payment screen. Photos are kept on the phone with the sale and upload as private images before the sale syncs, so checkout works offline. They're served from `/api/proofs/<id>` only to signed-in people on that business, and they show under the receipt. The phone saves them at up to 1600 pixels and aims for 400 KB (`src/lib/photo-limits.ts`), because they take up most of the database and Supabase's free plan stops at 500 MB. The server still takes 2 MB, for phones on an older version. The phone that took a photo keeps it. Other phones download it the first time someone opens it, then keep it for offline use too.
 
 ## Team and schedule
 

@@ -25,7 +25,7 @@ import { parseCommand, readTill, validateMenu } from "./input";
 import { sendInvitationEmail } from "./invitation-email";
 import { hashPin, verifyPin } from "./pin";
 import { bookings, businesses, completedOnboarding, expenses, images, members, offlineCommands, sales, shifts, syncedEvents } from "./schema";
-import { activeTill, presentExpense, presentSale, presentShift, snapshot as baseSnapshot, tillBooking } from "./snapshot";
+import { activeTill, presentExpense, presentSale, presentShift, runningColumns, snapshot as baseSnapshot, tillBooking } from "./snapshot";
 import { markOf, readKnown, viewerOf } from "./changes";
 import { applyEvents, claimRegisterEvent, closingFigures } from "./sync";
 import { acceptInvite, joinedMember, listBusinesses, presentBooking, presentMe, resolveAccess, runPlan, setTeamLink, type Actor } from "./team";
@@ -259,7 +259,7 @@ export async function runCommand(
     }
     /** Every booth's open shift. */
     const openShifts = () =>
-      tx.select().from(shifts).where(and(eq(shifts.businessId, business.id), isNull(shifts.closedAt)));
+      tx.select(runningColumns).from(shifts).where(and(eq(shifts.businessId, business.id), isNull(shifts.closedAt)));
     /** The open shift this phone is running, if any. */
     const tillShift = async (running?: Awaited<ReturnType<typeof openShifts>>) =>
       activeTill(tx, running ?? await openShifts(), view, { id: me.memberId, primaryOwner });
@@ -303,8 +303,9 @@ export async function runCommand(
       if (menu === business.menu) return snapshot(access);
       // Every booth running now gets the change. Counts asked for on this phone go to its own shift;
       // the others start new stock items from their saved amount.
-      const till = await tillShift();
-      for (const open of await openShifts()) {
+      const running = await openShifts();
+      const till = await tillShift(running);
+      for (const open of running) {
         const appliedAt = occurredAt;
         const next = updateShiftMenu(
           presentShift(open, business.currency),
@@ -321,11 +322,9 @@ export async function runCommand(
               menu: next.menu,
               stockSets: next.stockSets ?? null,
               settings: next.settings,
-              ...(menuChanged ? { menuHistory: [...open.menuHistory, {
-                id: offline?.request.id ?? crypto.randomUUID(),
-                appliedAt,
-                previousMenu: open.menu,
-              }] } : {}),
+              // Added in place, so the menus already there never leave the database.
+              ...(menuChanged ? { menuHistory: sql`${shifts.menuHistory} || jsonb_build_array(jsonb_build_object(
+                'id', ${offline?.request.id ?? crypto.randomUUID()}::text, 'appliedAt', ${appliedAt}::text, 'previousMenu', ${shifts.menu}))` } : {}),
             })
             .where(eq(shifts.id, open.id));
         }
@@ -340,7 +339,7 @@ export async function runCommand(
       const problem = batchIngredientProblem(business.menu, cmd.settings.stockItems);
       if (problem) ensure(false, problem);
       const running = await openShifts();
-      const till = await tillShift();
+      const till = await tillShift(running);
       if (cmd.currency !== business.currency) {
         ensure(!running.length, running.length > 1 ? "Close every open shift before changing currency." : "Close the shift before changing currency.", 409);
         ensure(
@@ -415,7 +414,7 @@ export async function runCommand(
         const [booth] = bookingId ? await tx.select({ organizer: bookings.organizer, event: bookings.event }).from(bookings)
           .where(and(eq(bookings.id, bookingId), eq(bookings.businessId, business.id))) : [];
         // Replaying sales needs the handoff the phone used when it opened the till.
-        const [found] = (offline || !booth) && !handoffShiftId ? [] : await tx.select({ shift: shifts }).from(shifts)
+        const [found] = (offline || !booth) && !handoffShiftId ? [] : await tx.select({ shift: runningColumns }).from(shifts)
           .leftJoin(bookings, eq(bookings.id, shifts.bookingId))
           .where(and(eq(shifts.businessId, business.id), isNotNull(shifts.closedAt),
             handoffShiftId ? eq(shifts.id, handoffShiftId) : and(
@@ -446,7 +445,9 @@ export async function runCommand(
       if (joined) {
         ensure(!offline || joined.id === bookingId, "This shift already has a different till. Your local records are still saved.", 409);
         if (offline) {
-          ensure(isDeepStrictEqual(joined.menuHistory[0]?.previousMenu ?? joined.menu, withoutMenuCosts(business.menu)),
+          const [opened] = joined.menuHistory.length ? await tx.select({ menu: sql`${shifts.menuHistory}->0->'previousMenu'`.mapWith(shifts.menu) })
+            .from(shifts).where(eq(shifts.id, joined.id)) : [joined];
+          ensure(isDeepStrictEqual(opened.menu, withoutMenuCosts(business.menu)),
             "Another phone opened this till with a different menu. Review its register before syncing sales.", 409);
           ensure(joined.openingCash === cmd.openingCash && isDeepStrictEqual(joined.stock ?? {}, stock),
             "Another phone opened this till with different counts. Review the opening float and stock.", 409);
@@ -533,7 +534,7 @@ export async function runCommand(
         : { stockSets: next.stockSets, settings: next.settings }).where(eq(shifts.id, open.id));
     } else if (cmd.action === "mergeStock") {
       const rows = await tx
-        .select()
+        .select(runningColumns)
         .from(shifts)
         .where(and(eq(shifts.businessId, business.id), inArray(shifts.id, cmd.shiftIds)));
       ensure(rows.length === new Set(cmd.shiftIds).size, "A shift you picked isn't on this account anymore.", 404);
@@ -619,7 +620,7 @@ export async function runCommand(
       await tx.update(shifts).set({ bookingId: booking.id }).where(eq(shifts.id, open.id));
     } else if (cmd.action === "reverse") {
       const [found] = await tx
-        .select({ sale: sales, shift: shifts })
+        .select({ sale: sales, shift: runningColumns })
         .from(sales)
         .innerJoin(shifts, eq(sales.shiftId, shifts.id))
         .where(and(eq(sales.id, cmd.saleId), eq(shifts.businessId, business.id)));
@@ -635,7 +636,7 @@ export async function runCommand(
           .where(eq(sales.id, sale.id));
       }
     } else if (cmd.action === "fixExpense") {
-      const [found] = await tx.select({ expense: expenses, shift: shifts }).from(expenses)
+      const [found] = await tx.select({ expense: expenses, shift: runningColumns }).from(expenses)
         .innerJoin(shifts, eq(expenses.shiftId, shifts.id))
         .where(and(eq(expenses.id, cmd.expenseId), eq(shifts.id, cmd.shiftId), eq(shifts.businessId, business.id)));
       ensure(found, "That expense isn't on this account anymore.", 404);
@@ -654,7 +655,7 @@ export async function runCommand(
           difference: (await closingFigures(tx, presentShift(found.shift, business.currency), found.shift.countedCash)).difference,
         }).where(eq(shifts.id, found.shift.id));
     } else if (cmd.action === "reopen") {
-      const [shift] = await tx.select().from(shifts)
+      const [shift] = await tx.select(runningColumns).from(shifts)
         .where(and(eq(shifts.id, cmd.shiftId), eq(shifts.businessId, business.id)));
       ensure(shift, "That shift isn't on this account anymore.", 404);
       const [booking] = shift.bookingId ? await tx.select().from(bookings)
@@ -678,7 +679,7 @@ export async function runCommand(
       view.till = shift.id;
     } else if (cmd.action === "close") {
       const [shift] = await tx
-        .select()
+        .select(runningColumns)
         .from(shifts)
         .where(
           and(eq(shifts.id, cmd.shiftId), eq(shifts.businessId, business.id)),

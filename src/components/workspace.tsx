@@ -20,6 +20,7 @@ import { OfflineBanner, SyncBanner, ReviewCommand } from "./register-banners";
 import { buzz, CelebrateProvider, ConfirmSheet, FacesProvider, facesOf, Notice, PhotoProvider, PinProvider, ProfileLinkProvider, ProofProvider, Toast } from "./ui";
 import { installRejects, onReject } from "@/lib/reject";
 import { blobToDataUrl, compressPhoto, dataUrlToBlob } from "@/lib/photo";
+import { EVIDENCE_PHOTO_HOURS, PhotoGone } from "@/lib/photo-limits";
 import { accountSession, accountsEnabled, api, authClient, authForUser, checkRegister, checkSavedLogin, forgetAccount, loadBookingRecords, parseKey, proofBlob, registerKey, rememberAccount, RequestFailure, savedAccounts, uploadImage, type SavedAccount } from "@/lib/client";
 import {
   beginClose,
@@ -154,6 +155,10 @@ async function prepareBusiness(userId: string, businessId: string, isCurrent: ()
     return { id, downloaded: true };
   });
 }
+/** Keep a photo on this phone. A phone too full for its copy must still sync: the server has the photo. */
+async function keepPhoto(key: string, businessId: string, address: string, photo: Blob) {
+  await saveDownload(key, businessId, address, photo).catch(() => {});
+}
 async function locked<T>(name: string, action: () => Promise<T>): Promise<T> {
   if (navigator.locks)
     return navigator.locks.request("portable-pos:" + name, action);
@@ -164,13 +169,17 @@ async function locked<T>(name: string, action: () => Promise<T>): Promise<T> {
 function message(e: unknown) {
   return friendlyError(e, "The register couldn't finish that. Try again.");
 }
+/** The server never got to the request: no connection, a dead host, or accounts being down (503). */
+function unreachable(error: unknown) {
+  return error instanceof RequestFailure ? error.status === 503 : error instanceof Error && Boolean(error.cause);
+}
 function syncFailure(error: unknown) {
-  return { text: message(error), unreachable: error instanceof Error && Boolean(error.cause) && !(error instanceof RequestFailure), needsSignIn: error instanceof RequestFailure && error.status === 401 };
+  return { text: message(error), unreachable: unreachable(error), needsSignIn: error instanceof RequestFailure && error.status === 401,
+    refused: error instanceof RequestFailure && [400, 403, 409, 413, 422].includes(error.status) };
 }
 async function syncRegister(
   key: string,
   force = false,
-  reload = false,
 ): Promise<RegisterState> {
   return locked("sync-" + key, async () => {
     let current = await loadRegister(key);
@@ -186,7 +195,7 @@ async function syncRegister(
     }
     if (!current.pending.length && force) {
       const data = await checkRegister(key, {
-        deviceId: current.deviceId, till: current.shift?.id ?? null, known: reload ? null : current.revision ?? null,
+        deviceId: current.deviceId, till: current.shift?.id ?? null, known: current.revision ?? null,
       });
       return data ? mergeServer(key, data) : current;
     }
@@ -202,7 +211,7 @@ async function syncRegister(
             const proof = privateCommandPhotos(command.action, command);
             const blob = dataUrlToBlob(photo);
             const address = await uploadImage(accountBusiness, blob, proof, command.action === "profile", id, documentCommandPhotos(command.action, command));
-            if (proof) await saveDownload(key, current.business!.id, address, blob);
+            if (proof) await keepPhoto(key, current.business!.id, address, blob);
           }
           data = await api(accountBusiness, { action: "offlineCommand", request: first.request, approval: first.approval, known: current.revision ?? null });
         } catch (error) {
@@ -232,7 +241,7 @@ async function syncRegister(
         await uploadProofs(key, async (url) => {
           const photo = dataUrlToBlob(url);
           const address = await uploadImage(accountBusiness, photo, true);
-          await saveDownload(key, businessId, address, photo);
+          await keepPhoto(key, businessId, address, photo);
           return address;
         }, new Set(withPhotos.map((e) => e.id)));
         current = await loadRegister(key);
@@ -242,7 +251,7 @@ async function syncRegister(
         action: "sync",
         deviceId: current.deviceId,
         till: current.shift?.id ?? null,
-        known: reload ? null : current.revision ?? null,
+        known: current.revision ?? null,
         events,
       });
       current = await mergeServer(
@@ -265,6 +274,8 @@ export function Workspace() {
     [state, setState] = useState<RegisterState | null>(null);
   const businessId = state?.business?.id;
   const historyRequests = useRef(new Map<string, Promise<BookingRecords>>());
+  const photoRequests = useRef(new Map<string, Promise<Blob>>());
+  const gonePhotos = useRef(new Set<string>());
   const bookingRecords = useCallback(async (bookingId: string, kind: BookingRecordKind, amount: number, cached = false) => {
     if (!key || !businessId) throw Error("Register unavailable.");
     const resource = "booking:" + bookingId + ":" + kind;
@@ -287,10 +298,26 @@ export function Workspace() {
     if (!key || !businessId) throw Error("Register unavailable.");
     const saved = await readDownload<Blob>(key, businessId, url);
     if (saved) return saved;
-    if (!navigator.onLine) throw Error("This receipt photo has not downloaded yet.");
-    const blob = await proofBlob(registerKey(parseKey(key).userId, businessId), url);
-    await saveDownload(key, businessId, url, blob);
-    return blob;
+    // A booth photo has its address before it uploads. Until then it's only in the waiting till change.
+    const photoId = url.split("/").at(-1)!;
+    for (const event of (await loadRegister(key)).pending)
+      if (event.type === "command" && event.photos?.[photoId]) return dataUrlToBlob(event.photos[photoId]);
+    const id = JSON.stringify([key, businessId, url]);
+    if (gonePhotos.current.has(id)) throw new PhotoGone();
+    if (!navigator.onLine) throw Error("Connect to see this photo. It hasn't been opened on this phone yet.");
+    // Screens ask again after every sync, which on a slow connection can be before the photo arrives.
+    let loading = photoRequests.current.get(id);
+    if (!loading) {
+      loading = proofBlob(registerKey(parseKey(key).userId, businessId), url).then(async (blob) => {
+        await keepPhoto(key, businessId, url, blob);
+        return blob;
+      }).catch((error) => {
+        if (error instanceof PhotoGone) gonePhotos.current.add(id);
+        throw error;
+      }).finally(() => photoRequests.current.delete(id));
+      photoRequests.current.set(id, loading);
+    }
+    return loading;
   }, [key, businessId]);
   const navigation = useScreenHistory<Screen>(SELL);
   const resetNavigation = navigation.reset;
@@ -316,6 +343,7 @@ export function Workspace() {
   const [linkProblem, setLinkProblem] = useState<{ title: string; detail: string; switchAccount?: boolean } | null>(null);
   const active = useRef<string | null>(null),
     syncBusy = useRef(false),
+    retryAt = useRef(0),
     joinTarget = useRef<JoinTarget | null>(null),
     inviteTarget = useRef<string | null>(null);
   const demoEntry = useRef<ReturnType<typeof captureScreen>>(undefined);
@@ -364,11 +392,11 @@ export function Workspace() {
     resetNavigation(SELL);
     window.scrollTo(0, 0);
   }, [resetNavigation]);
-  const sync = useCallback(async (id: string, force = false, reload = false) => {
+  const sync = useCallback(async (id: string, force = false) => {
     const attempt = { key: id };
     setSyncAttempts((attempts) => [...attempts, attempt]);
     try {
-      return await syncRegister(id, force, reload);
+      return await syncRegister(id, force);
     } finally {
       setSyncAttempts((attempts) => attempts.filter((current) => current !== attempt));
     }
@@ -379,6 +407,7 @@ export function Workspace() {
       setKey(id);
       setState(null);
       setSyncError(null);
+      retryAt.current = 0;
       setBootError("");
       setUndoNotices([]);
       resetNavigation(SELL);
@@ -570,7 +599,7 @@ export function Workspace() {
   const tillOpen = useRef(false);
   tillOpen.current = Boolean(state?.shifts.some((shift) => !shift.closedAt));
   const flush = useCallback(
-    async (force = false, reload = false) => {
+    async (force = false) => {
       const id = active.current;
       if (!id || syncBusy.current) return;
       syncBusy.current = true;
@@ -578,7 +607,7 @@ export function Workspace() {
         if (id !== DEMO) checkSavedLogin(parseKey(id).userId);
         if (!navigator.onLine) return;
         const before = await loadRegister(id);
-        const result = await sync(id, force, reload);
+        const result = await sync(id, force);
         if (active.current === id && !result.business && before.pending.some((e) => e.type === "command" && exitsRegister(e.request.command.action))) {
           const user = parseKey(id).userId;
           const next = result.businesses?.[0];
@@ -586,6 +615,7 @@ export function Workspace() {
           return;
         }
         show(id, await loadRegister(id));
+        retryAt.current = 0;
         if (active.current === id) setSyncError(null);
       } catch (e) {
         if (active.current === id) {
@@ -593,7 +623,10 @@ export function Workspace() {
             openLogin();
             setNotice(e.message);
           } else {
-            setSyncError(syncFailure(e));
+            const failure = syncFailure(e);
+            // Asking again in 15 seconds gets the same refusal. Selling, reconnecting and Retry still ask at once.
+            retryAt.current = failure.refused ? Date.now() + 5 * 60_000 : 0;
+            setSyncError(failure);
           }
         }
       } finally {
@@ -629,7 +662,7 @@ export function Workspace() {
       if (woke) void flush(true);
     };
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void flush(++tick % (resting() ? 8 : 2) === 0);
+      if (document.visibilityState === "visible" && Date.now() >= retryAt.current) void flush(++tick % (resting() ? 8 : 2) === 0);
     }, 15000);
     window.addEventListener("pointerdown", touched, true);
     window.addEventListener("keydown", touched, true);
@@ -655,33 +688,29 @@ export function Workspace() {
     };
   }, [state?.business?.id, state?.shift?.id, online, publicPhotoPaths]);
 
-  // Warm older shift reports and private receipt photos while the business is available.
+  // Warm older shift reports while the business is available. Receipt photos are about 500 KB each and
+  // rarely looked at, so another phone's load when someone opens them, then stay on this one.
   const recentBookings = new Set(state?.shifts.filter((t) => !t.closedAt).concat(
     state.shifts.filter((t) => t.closedAt).sort((a, b) => b.number - a.number).slice(0, 30)).map((t) => t.bookingId));
   const downloads = JSON.stringify({
     history: state?.me?.owner ? state.bookings?.filter((b) => !recentBookings.has(b.id) && (b.sales || b.expenses))
       .map((b) => ({ id: b.id, sales: b.sales, expenses: b.expenses })) : [],
-    photos: [...new Set(state?.sales.flatMap((sale) => sale.proofs?.filter((p) => p.startsWith("/api/proofs/")) ?? []))],
   });
   useEffect(() => {
     if (!online || !key || key === DEMO) return;
     let cancelled = false;
     async function warm() {
-      const work = JSON.parse(downloads) as { history?: { id: string; sales?: number; expenses?: number }[]; photos: string[] };
+      const work = JSON.parse(downloads) as { history?: { id: string; sales?: number; expenses?: number }[] };
       for (const booking of work.history ?? []) {
         for (const kind of ["sales", "expenses"] as const) {
           if (cancelled || !navigator.onLine) return;
           if (booking[kind]) await bookingRecords(booking.id, kind, booking[kind], true).catch(() => {});
         }
       }
-      for (const url of work.photos) {
-        if (cancelled || !navigator.onLine) return;
-        await downloadProof(url).catch(() => {});
-      }
     }
     void warm();
     return () => { cancelled = true; };
-  }, [key, online, downloads, bookingRecords, downloadProof]);
+  }, [key, online, downloads, bookingRecords]);
 
   const otherBusinessIds = state?.businesses?.filter((b) => b.id !== state.business?.id).map((b) => b.id).join(",") ?? "";
   useEffect(() => {
@@ -807,6 +836,7 @@ export function Workspace() {
           const { inviteDelivery, deletedRecord, joinedExistingTill, ...snapshot } = data;
           show(key, await mergeServer(key, snapshot));
           setSyncError(null);
+          retryAt.current = 0;
           if (joinedExistingTill) setNotice("This shift was already open. You joined its till using the saved opening counts.");
           if (deletedRecord) offerUndo(key, deletedRecord);
           if (input.action === "invite") {
@@ -902,6 +932,7 @@ export function Workspace() {
           // Always answer with the till, even if nothing else changed.
           known: s.revision ? { ...s.revision, stale: true } : null });
         show(key, await mergeServer(key, data));
+        retryAt.current = 0;
         if (data.shift?.id !== shiftId) {
           const stillOpen = data.shifts.some((shift) => shift.id === shiftId && !shift.closedAt);
           throw Error(stillOpen ? "You need to be on this shift to use its till." : "That shift just closed.");
@@ -1072,16 +1103,18 @@ export function Workspace() {
   );
   const loadProof = useCallback(
     async (url: string) => !key || key === DEMO || url.startsWith("data:") ? url : URL.createObjectURL(await downloadProof(url)),
-    [key, downloadProof],
+    // A new function makes open photos try again, so change it when the connection comes back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key, downloadProof, online],
   );
   async function reverse(saleId: string, reason: string, pin: string) {
     if (!key) throw Error("Register unavailable.");
-    if (navigator.onLine && !state?.pending.length) {
+    if (navigator.onLine && !syncError?.unreachable && !state?.pending.length) {
       try {
         return await owner({ action: "reverse", saleId, reason, pin });
       } catch (error) {
         // Wi-Fi can remain connected after internet access drops. Keep this approval on the till.
-        if (!state?.offlineReversalKey || !(error instanceof Error) || !error.cause || error instanceof RequestFailure) throw error;
+        if (!state?.offlineReversalKey || !unreachable(error)) throw error;
       }
     }
     await locked("write-" + key, async () => show(key, await queueReversal(key, saleId, reason, pin)));
@@ -1089,9 +1122,9 @@ export function Workspace() {
   }
 
   async function refreshSales() {
-    // A background sync may already be running; wait for it, then pull everything in fresh.
+    // A background sync may already be running; wait for it, then ask for anything newer.
     while (syncBusy.current) await new Promise((done) => setTimeout(done, 150));
-    await flush(true, true);
+    await flush(true);
   }
 
   function refreshConnection() {
@@ -1460,7 +1493,7 @@ export function Workspace() {
       {confirmSignOut && (
         <ConfirmSheet
           title="Sign out?"
-          detail="You’ll need to sign in again to access this business on this device."
+          detail={`You’ll need to sign in again to access this business on this device. Receipt and booth photos older than ${EVIDENCE_PHOTO_HOURS} hours will be removed from it.`}
           confirmLabel="Sign out"
           onConfirm={signOut}
           onClose={() => setConfirmSignOut(false)}

@@ -1,5 +1,6 @@
 "use client";
 
+import { EVIDENCE_PHOTO_HOURS } from "@/lib/photo-limits";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Ban, CalendarDays, Camera, Check, ChevronDown, ChevronRight, CloudOff, Minus, Plus, Search, ShoppingBag, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import type {
@@ -994,7 +995,7 @@ function Checkout({
             <ProofShot
               key={d.id}
               label={d.name + " ID"}
-              hint="Photo of the ID, kept with the receipt."
+              hint={`Photo of the ID, on the receipt for ${EVIDENCE_PHOTO_HOURS} hours.`}
               required
               value={idPhotos[d.id]}
               onChange={(photo) => setIdPhotos(({ [d.id]: _, ...rest }) => (photo ? { ...rest, [d.id]: photo } : rest))}

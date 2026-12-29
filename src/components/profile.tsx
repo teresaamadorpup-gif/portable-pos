@@ -35,8 +35,9 @@ function birthdayText(birthday: string, timeZone: string) {
 function StaffCard({ details, who, zone, onEdit }: { details: StaffDetails; who: string; zone: string; onEdit?: () => void }) {
   const [open, setOpen] = useState<"emergency" | "ids" | null>(null);
   const [viewing, setViewing] = useState<number | null>(null);
-  const validId = useShownPhoto(details.validId);
-  const healthId = useShownPhoto(details.healthId);
+  // IDs load when someone opens that part, not with every profile.
+  const validId = useShownPhoto(open === "ids" ? details.validId : undefined);
+  const healthId = useShownPhoto(open === "ids" ? details.healthId : undefined);
   const photos = [
     validId && { src: validId, alt: "Valid ID" },
     healthId && { src: healthId, alt: "Health ID" },

@@ -71,7 +71,9 @@ Settings › Business holds the logo and the theme: brand color (from the swatch
 
 ## Proof photos
 
-Checkout can ask for a photo before a sale completes. For a discount, switch on **Require a proof photo** (new PHP registers start with it on for Senior / PWD). For a non-cash method, switch on **Require a payment photo**. Without that, non-cash sales still offer an optional photo of the payment screen. Photos are kept on the phone with the sale and upload as private images before the sale syncs, so checkout works offline. They're served from `/api/proofs/<id>` only to signed-in people on that business, and they show under the receipt.
+Checkout can ask for a photo before a sale completes. For a discount, switch on **Require a proof photo** (new PHP registers start with it on for Senior / PWD). For a non-cash method, switch on **Require a payment photo**. Without that, non-cash sales still offer an optional photo of the payment screen. Photos are kept on the phone with the sale and upload as private images before the sale syncs, so checkout works offline. They're served from `/api/proofs/<id>` only to signed-in people on that business, and they show under the receipt. The phone saves them at up to 1600 pixels and aims for 400 KB (`src/lib/photo-limits.ts`), because they take up most of the database and Supabase's free plan stops at 500 MB. The server still takes 2 MB, for phones on an older version. The phone that took a photo keeps it. Other phones download it the first time someone opens it, then keep it for offline use too.
+
+The server deletes receipt, proof and booth photos 24 hours after they upload (`purgeOldProofs` in `src/server/images.ts`), and they can't be recovered. Each new proof upload clears up to 50 of them, so on a register that takes no photos they can stay a little longer. After that, a phone that took or opened the photo still shows its own copy until it signs out. Everywhere else the receipt, the till and the saved report say **Photo deleted after 24 hours**, so save a report within a day to keep its photos. ID, profile, menu, checklist and logo photos are never deleted this way.
 
 ## Team and schedule
 
@@ -98,3 +100,5 @@ For the sign-in and invitation flows, run `npx playwright test tests/auth-entry.
 The shared TypeScript domain code calculates prices, option selections, cash change, and drawer totals. Drizzle owns persistence and migrations. IndexedDB holds the device's cart, receipts, and ordered sync queue.
 
 Open phones check in every 30 seconds, or every 2 minutes when no till is running and nobody has touched the phone. `src/server/changes.ts` answers with a mark built from Postgres row versions, so an unchanged register costs under 1 KB of database traffic. A new table or column that phones see must be covered there: rows of the tables it already reads need nothing extra.
+
+Supabase bills every byte Postgres sends, so `tests/database-traffic.test.ts` counts them for a sale, a check-in, a menu edit and a photo on a register the size of a busy real one, and fails when one goes over its budget. Select only the columns a query uses. `shifts.menu_history` is the one to watch: it keeps a whole menu for every edit, so read tills through `runningColumns`.

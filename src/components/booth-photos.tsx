@@ -4,12 +4,13 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Camera, X } from "lucide-react";
 import { MAX_BOOTH_PHOTOS } from "@/lib/booth-photos";
 import { blobToDataUrl, compressEvidencePhoto } from "@/lib/photo";
+import { PHOTO_GONE, PhotoGone } from "@/lib/photo-limits";
 import type { Shift } from "@/lib/types";
 import { PhotoViewer } from "./receipt";
-import { buzz, errorText, useProof } from "./ui";
+import { buzz, errorText, useProof, useSameList } from "./ui";
 import styles from "./booth-photos.module.css";
 
-export function BoothPhotos({ value, onChange, onBusyChange, disabled, title = "Booth photos" }: {
+export function BoothPhotos({ value: current, onChange, onBusyChange, disabled, title = "Booth photos" }: {
   value: string[];
   onChange?: (photos: string[]) => void;
   onBusyChange?: (busy: boolean) => void;
@@ -20,12 +21,26 @@ export function BoothPhotos({ value, onChange, onBusyChange, disabled, title = "
   const camera = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [shown, setShown] = useState<(string | null)[]>([]);
+  // False once the server has deleted the photo, null when it only failed to load.
+  const [shown, setShown] = useState<(string | false | null)[]>([]);
   const [open, setOpen] = useState<number | null>(null);
   const load = useProof();
+  const value = useSameList(current);
+  // Saved photos are large, so they wait until someone scrolls to them.
+  const section = useRef<HTMLElement>(null);
+  const [near, setNear] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const wanted = near || Boolean(onChange) || value.every((source) => source.startsWith("data:"));
+  useEffect(() => {
+    if (wanted || !section.current) return;
+    const watch = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) setNear(true); });
+    watch.observe(section.current);
+    return () => watch.disconnect();
+  }, [wanted]);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
+    if (!wanted) return;
     let live = true;
     const blobs: string[] = [];
     void Promise.all(value.map(async (source) => {
@@ -36,10 +51,10 @@ export function BoothPhotos({ value, onChange, onBusyChange, disabled, title = "
           blobs.push(url);
         }
         return url;
-      } catch { return null; }
+      } catch (error) { return error instanceof PhotoGone ? false : null; }
     })).then((photos) => { if (live) setShown(photos); });
     return () => { live = false; blobs.forEach((url) => URL.revokeObjectURL(url)); };
-  }, [value, load]);
+  }, [value, load, wanted, attempt]);
   const photos = shown.flatMap((src, i) => src ? [{ src, alt: `${title} ${i + 1}` }] : []);
   async function addPhotos(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
@@ -55,7 +70,7 @@ export function BoothPhotos({ value, onChange, onBusyChange, disabled, title = "
     finally { if (alive.current) { setBusy(false); onBusyChange?.(false); } }
   }
   return (
-    <section className="stack gap-10" aria-label={title}>
+    <section ref={section} className="stack gap-10" aria-label={title}>
       <div className="between section-head">
         <p className="group-title">{title}</p>
         {onChange && <span className="label">Optional</span>}
@@ -63,8 +78,10 @@ export function BoothPhotos({ value, onChange, onBusyChange, disabled, title = "
       <div className={styles.photos}>
         {value.map((source, i) => <div key={source + i} className={styles.photo}>
           {shown[i] ? <button type="button" className={styles.thumbnail} aria-label={`View ${title.toLowerCase()} ${i + 1}`} aria-haspopup="dialog"
-            onClick={() => setOpen(shown.slice(0, i).filter(Boolean).length)}><img src={shown[i]!} alt="" /></button> :
-            <span className={styles.thumbnail}>{shown.length ? "Unavailable" : "Loading…"}</span>}
+            onClick={() => setOpen(shown.slice(0, i).filter(Boolean).length)}><img src={shown[i] || undefined} alt="" /></button> :
+            shown[i] === false ? <span className={styles.thumbnail}>{PHOTO_GONE}</span> :
+            shown.length ? <button type="button" className={styles.thumbnail} onClick={() => { setShown([]); setAttempt(attempt + 1); }}>Try again</button> :
+            <span className={styles.thumbnail}>Loading…</span>}
           {onChange && <button type="button" className={styles.remove} aria-label={`Remove booth photo ${i + 1}`} disabled={busy || disabled}
             onClick={() => onChange(value.filter((_, index) => index !== i))}><X size={14} aria-hidden="true" /></button>}
         </div>)}

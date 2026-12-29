@@ -5,6 +5,7 @@ import { wrapReportText as wrapReceiptText } from "./report-text";
 import type { ShiftReport } from "./report";
 import type { Business, Sale, Shift } from "./types";
 import { paymentNames, saleDiscounts } from "./domain";
+import { PHOTO_GONE, PhotoGone } from "./photo-limits";
 
 export interface ReceiptTextRow {
   text: string;
@@ -74,6 +75,14 @@ export function receiptExportPages(
   return { pages, receipts, photos };
 }
 
+/** Null when the server has deleted the photo: the page says so, and the rest of the report still saves. */
+function unlessGone(photo: Promise<string>) {
+  return photo.catch((error) => {
+    if (error instanceof PhotoGone) return null;
+    throw error;
+  });
+}
+
 function loadPhoto(src: string, signal?: AbortSignal) {
   return new Promise<HTMLImageElement>((resolve, reject) => {
     signal?.throwIfAborted();
@@ -136,7 +145,7 @@ export async function reportExport(
         canvas.width = W * SCALE; canvas.height = H * SCALE;
         const ctx = canvas.getContext("2d")!;
         ctx.scale(SCALE, SCALE); ctx.textBaseline = "top"; ctx.imageSmoothingQuality = "high";
-        let source: string | undefined;
+        let source: string | null | undefined;
         const text = (value: string, x: number, y: number, size = 15, color = ink) => {
           ctx.fillStyle = color; ctx.font = `500 ${size}px ${family}`; ctx.fillText(value, x, y);
         };
@@ -146,13 +155,17 @@ export async function reportExport(
           text(business.name, 20, 62, 14, muted);
           text(date.format(new Date(boothPhoto.at)), 20, 87, 13, muted);
           text(`Photo ${boothPhoto.index + 1} of ${boothPhoto.total}`, 20, 118, 14, muted);
-          source = await loadProof(boothPhoto.source);
+          source = await unlessGone(loadProof(boothPhoto.source));
           signal?.throwIfAborted();
-          const image = await loadPhoto(source, signal);
+          const image = source === null ? null : await loadPhoto(source, signal);
           ctx.fillStyle = surface; ctx.beginPath(); ctx.roundRect(20, 154, 500, 660, 14); ctx.fill();
-          const scale = Math.min(480 / image.naturalWidth, 640 / image.naturalHeight);
-          const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
-          ctx.drawImage(image, (W - width) / 2, 164 + (640 - height) / 2, width, height);
+          if (image) {
+            const scale = Math.min(480 / image.naturalWidth, 640 / image.naturalHeight);
+            const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+            ctx.drawImage(image, (W - width) / 2, 164 + (640 - height) / 2, width, height);
+          } else {
+            ctx.textAlign = "center"; text(PHOTO_GONE, W / 2, 476, 15, muted); ctx.textAlign = "left";
+          }
           if (brand) ctx.drawImage(brand, 20, 852, 24, 24);
           text(APP_NAME, brand ? 54 : 20, 855, 15, muted);
           ctx.textAlign = "right";
@@ -170,7 +183,7 @@ export async function reportExport(
       const plan = evidence.pages[page - summary.count - booth.length];
       if (!plan) throw Error("That receipt page is unavailable.");
       const { sale } = plan;
-      let source: string | undefined;
+      let source: string | null | undefined;
       const canvas = document.createElement("canvas");
       canvas.width = W * SCALE;
       canvas.height = H * SCALE;
@@ -203,15 +216,17 @@ export async function reportExport(
           text(`Photo ${plan.photo + 1} of ${sale.proofs!.length}`, 40, y, 14, 500, muted);
           y += 30;
           try {
-            source = await loadProof(sale.proofs![plan.photo]);
+            source = await unlessGone(loadProof(sale.proofs![plan.photo]));
             signal?.throwIfAborted();
-            const image = await loadPhoto(source, signal);
+            const image = source === null ? null : await loadPhoto(source, signal);
             const height = 794 - y;
             ctx.fillStyle = background; ctx.beginPath(); ctx.roundRect(40, y, 460, height, 10); ctx.fill();
-            const scale = Math.min(460 / image.naturalWidth, height / image.naturalHeight);
-            const width = image.naturalWidth * scale;
-            const imageHeight = image.naturalHeight * scale;
-            ctx.drawImage(image, 40 + (460 - width) / 2, y + (height - imageHeight) / 2, width, imageHeight);
+            if (image) {
+              const scale = Math.min(460 / image.naturalWidth, height / image.naturalHeight);
+              const width = image.naturalWidth * scale;
+              const imageHeight = image.naturalHeight * scale;
+              ctx.drawImage(image, 40 + (460 - width) / 2, y + (height - imageHeight) / 2, width, imageHeight);
+            } else text(PHOTO_GONE, W / 2, y + height / 2 - 8, 15, 400, muted, "center");
           } catch (error) {
             signal?.throwIfAborted();
             throw Error(`Couldn't load photo ${plan.photo + 1} of ${sale.proofs!.length} for receipt ${number(sale)}. Reconnect and retry.`, { cause: error });

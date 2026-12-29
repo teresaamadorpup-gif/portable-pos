@@ -13,10 +13,10 @@ import { ensure, RegisterError } from "./errors";
 import type { InputEvent } from "./input";
 import { checkPin, openReversalPin } from "./pin";
 import { bookings, businesses, expenses, members, sales, shifts, syncedEvents } from "./schema";
-import { activeTill, presentExpense, presentSale, presentShift } from "./snapshot";
+import { activeTill, presentExpense, presentSale, presentShift, runningColumns } from "./snapshot";
 
 /** Price offline receipts using the menu the device had when it checked out. */
-function receiptMenu(shift: typeof shifts.$inferSelect, event: Extract<InputEvent, { type: "sale" }>) {
+function receiptMenu(shift: Pick<typeof shifts.$inferSelect, "menu" | "menuHistory">, event: Extract<InputEvent, { type: "sale" }>) {
   const { menuHistory, menu } = shift;
   if (event.menuVersion === "opening") return menuHistory[0]?.previousMenu ?? menu;
   if (event.menuVersion) {
@@ -138,10 +138,19 @@ export async function applyEvents(
     "Sync one shift at a time.",
   );
   const [shift] = await tx
-    .select()
+    .select(runningColumns)
     .from(shifts)
     .where(and(eq(shifts.id, shiftId), eq(shifts.businessId, businessId)));
   ensure(shift, "That shift isn't on this account anymore.", 409);
+  // Nearly every sale is on the current menu. Only one rung up before an edit needs the menus before it.
+  let menuHistory: typeof shift.menuHistory | undefined;
+  const menuFor = async (event: Extract<InputEvent, { type: "sale" }>) => {
+    const latest = shift.menuHistory.at(-1)?.id;
+    if (latest && event.menuVersion === latest) return shift.menu;
+    if (!latest) return receiptMenu({ menu: shift.menu, menuHistory: [] }, event);
+    menuHistory ??= (await tx.select({ menuHistory: shifts.menuHistory }).from(shifts).where(eq(shifts.id, shift.id)))[0].menuHistory;
+    return receiptMenu({ menu: shift.menu, menuHistory }, event);
+  };
   const knownDevice = shift.tillDevices?.[recorder.memberId]?.includes(recorder.deviceId);
   if (!knownDevice) {
     const bookingId = shift.bookingId;
@@ -256,7 +265,7 @@ export async function applyEvents(
       !sale.splits || sale.splits.at(-1)!.id === sale.tender,
       "This receipt couldn't be saved. It's still on this phone.",
     );
-    const menu = receiptMenu(shift, event);
+    const menu = await menuFor(event);
     let priced;
     try {
       priced = makeSale({

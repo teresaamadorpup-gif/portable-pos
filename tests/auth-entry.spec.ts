@@ -1373,3 +1373,177 @@ test("offline till opening, menu, float, settings and closing survive reload and
   expect(sent).toHaveLength(6);
   expect(sent[0]).toBe(sent[1]);
 });
+
+test("a restricted Supabase project keeps the till signed in, and receipt photos load only when opened", async ({ page }) => {
+  test.skip(!process.env.POS_TEST_MOCK_AUTH, "Use a local app started with test Supabase settings and set POS_TEST_MOCK_AUTH=1.");
+  test.setTimeout(90000);
+  const snapshot = teamSnapshot();
+  const business = snapshot.business!;
+  snapshot.menu = [{ id: "tea", name: "Tea", category: "Drinks", price: 10000, groups: [] }];
+  const till = { ...newShift("another-phone", business.id, 1, 10000, snapshot.menu, { ...business.settings, currency: business.currency }), bookingId: undefined };
+  const proof = "/api/proofs/" + crypto.randomUUID();
+  const sale = { ...makeSale({ id: crypto.randomUUID(), shift: till, sequence: 1, cart: [{ productId: "tea", quantity: 1, optionIds: [] }],
+    soldOut: [], tender: "gcash", received: 10000, createdAt: new Date().toISOString() }), proofs: [proof] };
+  const boothPhoto = "/api/proofs/" + crypto.randomUUID();
+  const closed = { ...till, id: crypto.randomUUID(), number: 2, bookingId: shiftId, closedAt: new Date().toISOString(), countedCash: 10000, difference: 0, openingPhotos: [boothPhoto] };
+  const today = snapshot.bookings![0];
+  today.startsAt = new Date(Date.now() - 2 * 3600000).toISOString();
+  today.endsAt = new Date(Date.now() - 3600000).toISOString();
+  today.tillClosed = true;
+  let restricted = false, photos = 0, booth = 0;
+  await mockAuth(page);
+  await page.route("**/auth/v1/**", (route) => restricted && route.request().method() !== "OPTIONS"
+    ? route.fulfill({ status: 402, headers: authHeaders, json: { message: "Service for this project is restricted" } }) : route.fallback());
+  await page.route("**/api/pos", (route) => restricted
+    ? route.fulfill({ status: 503, json: { error: "The account service could not be reached. Try again." } })
+    : route.fulfill({ json: { ...snapshot, onboardingComplete: true, shift: till, shifts: [till, closed], sales: [sale] } }));
+  await page.route("**/api/proofs/*", (route) => {
+    if (route.request().url().endsWith(boothPhoto)) booth++;
+    // The first try at the receipt photo fails, as on a bad connection.
+    else if (++photos === 1) return route.abort("connectionreset");
+    return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") });
+  });
+  await page.goto(appUrl);
+  await enterCredentials(page);
+  await page.locator("button[type=submit]").click();
+  const tea = page.getByRole("button", { name: /^(Add )?Tea/ }).first();
+  await expect(tea).toBeVisible();
+  await page.getByRole("button", { name: "Sales", exact: true }).click();
+  const receipt = page.getByRole("button", { name: /GCash/i }).filter({ hasText: "100" }).first();
+  await expect(receipt).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(photos).toBe(0);
+  await receipt.click();
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Proof photo 1" })).toBeVisible();
+  expect(photos).toBe(2);
+  await page.keyboard.press("Escape");
+
+  // Booth photos wait until someone scrolls to them.
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.getByRole("button", { name: "Shifts", exact: true }).click();
+  await page.getByRole("button", { name: /Saturday market/ }).first().click();
+  const section = page.getByRole("region", { name: "Opening booth photos", exact: true });
+  await expect(section).toBeAttached();
+  await page.waitForTimeout(1000);
+  expect(booth).toBe(0);
+  await section.scrollIntoViewIfNeeded();
+  await expect(section.getByRole("button", { name: "View opening booth photos 1", exact: true })).toBeVisible();
+  expect(booth).toBe(1);
+
+  restricted = true;
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      const saved = JSON.parse(localStorage.getItem(key)?.startsWith("{") ? localStorage.getItem(key)! : "{}");
+      if (saved.refresh_token) localStorage.setItem(key, JSON.stringify({ ...saved, expires_at: 1 }));
+    }
+  });
+  await page.reload();
+  await expect(tea).toBeVisible({ timeout: 45000 });
+  await expect(page.getByLabel("Password", { exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => Object.values(localStorage).some((value) => value.includes("refresh_token")))).toBe(true);
+});
+
+test("photos the server has deleted say so once, and the report still saves", async ({ page }, testInfo) => {
+  test.skip(!process.env.POS_TEST_MOCK_AUTH, "Use a local app started with test Supabase settings and set POS_TEST_MOCK_AUTH=1.");
+  test.setTimeout(90000);
+  await page.addInitScript(() => Object.defineProperty(navigator, "canShare", { value: () => false, configurable: true }));
+  const snapshot = teamSnapshot();
+  const business = snapshot.business!;
+  snapshot.menu = [{ id: "tea", name: "Tea", category: "Drinks", price: 10000, groups: [] }];
+  const gone = "/api/proofs/" + crypto.randomUUID(), kept = "/api/proofs/" + crypto.randomUUID(), booth = "/api/proofs/" + crypto.randomUUID();
+  const till = { ...newShift("another-phone", business.id, 1, 10000, snapshot.menu, { ...business.settings, currency: business.currency }),
+    bookingId: shiftId, closedAt: new Date().toISOString(), countedCash: 10000, difference: 0, openingPhotos: [booth] };
+  const sale = { ...makeSale({ id: crypto.randomUUID(), shift: { ...till, closedAt: null }, sequence: 1, cart: [{ productId: "tea", quantity: 1, optionIds: [] }],
+    soldOut: [], tender: "gcash", received: 10000, createdAt: new Date().toISOString() }), proofs: [gone, kept] };
+  const today = snapshot.bookings![0];
+  today.startsAt = new Date(Date.now() - 2 * 3600000).toISOString();
+  today.endsAt = new Date(Date.now() - 3600000).toISOString();
+  today.tillClosed = true;
+  const asked: string[] = [];
+  await mockAuth(page);
+  await page.route("**/api/pos", (route) => route.fulfill({ json: { ...snapshot, onboardingComplete: true, shift: null, shifts: [till], sales: [sale] } }));
+  await page.route("**/api/proofs/*", (route) => {
+    const address = new URL(route.request().url()).pathname;
+    asked.push(address);
+    return address === kept
+      ? route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") })
+      : route.fulfill({ status: 404, body: "Not found" });
+  });
+  await page.goto(appUrl);
+  await enterCredentials(page);
+  await page.locator("button[type=submit]").click();
+  await page.getByRole("button", { name: "Sales", exact: true }).click();
+  const receipt = page.getByRole("button", { name: /GCash/i }).filter({ hasText: "100" }).first();
+  // Opening the receipt again shows the same answer without asking the server again.
+  for (let i = 0; i < 2; i++) {
+    await receipt.click();
+    const sheet = page.getByRole("dialog", { name: "Receipt", exact: true });
+    await expect(sheet.getByRole("button", { name: "Proof photo 2", exact: true })).toBeVisible();
+    await expect(sheet.getByText("Photo deleted after 24 hours", { exact: true })).toHaveCount(1);
+    await expect(sheet.getByRole("button", { name: "Try again" })).toHaveCount(0);
+    await sheet.getByText("Photo deleted after 24 hours").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath("receipt.png") });
+    await sheet.getByRole("button", { name: "Proof photo 2", exact: true }).click();
+    const viewer = page.getByRole("dialog", { name: "Proof photos", exact: true });
+    await expect(viewer.getByRole("img", { name: "Proof photo 2", exact: true })).toBeVisible();
+    await viewer.getByRole("button", { name: "Close", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+  }
+  expect(asked.filter((address) => address === gone)).toHaveLength(1);
+
+  await page.getByRole("button", { name: "Shifts", exact: true }).click();
+  await page.getByRole("button", { name: /Saturday market/ }).first().click();
+  const section = page.getByRole("region", { name: "Opening booth photos", exact: true });
+  await section.scrollIntoViewIfNeeded();
+  await expect(section.getByText("Photo deleted after 24 hours", { exact: true })).toBeVisible();
+  await expect(section.getByRole("button")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("booth.png") });
+
+  await page.getByRole("button", { name: "Report", exact: true }).first().click();
+  const report = page.getByRole("dialog", { name: /report$/i });
+  await expect(report.locator(".report-preview img")).toBeVisible();
+  const count = Number((await report.getByRole("navigation", { name: "Report pages" }).innerText()).match(/of (\d+)/)![1]);
+  const files: import("@playwright/test").Download[] = [];
+  page.on("download", (download) => files.push(download));
+  await report.getByRole("button", { name: `Save ${count} photos`, exact: true }).click();
+  await expect(report.getByRole("button", { name: "Save again", exact: true })).toBeEnabled({ timeout: 30000 });
+  await expect(report.getByRole("alert")).toHaveCount(0);
+  await expect.poll(() => files.length).toBe(count);
+  for (const file of files) await file.saveAs(testInfo.outputPath(file.suggestedFilename()));
+  expect(asked.filter((address) => address === booth)).toHaveLength(1);
+
+  // A closing photo that is still uploading isn't on the server yet either, but it was never deleted.
+  const waiting = crypto.randomUUID();
+  await page.route("**/api/images?**", () => {});
+  await page.evaluate(({ waiting, shift, png }) => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open("portable-pos-register", 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result, tx = db.transaction("registers", "readwrite"), store = tx.objectStore("registers");
+      store.openCursor().onsuccess = (event) => {
+        const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
+        if (!cursor) return;
+        const state = cursor.value;
+        const till = state?.shifts?.find((item: { id: string }) => item.id === shift);
+        if (till) {
+          till.closingPhotos = ["/api/proofs/" + waiting];
+          state.pending = [{ type: "command", id: crypto.randomUUID(), createdAt: new Date().toISOString(), photos: { [waiting]: png },
+            request: { id: crypto.randomUUID(), businessId: state.business.id, at: new Date().toISOString(),
+              command: { action: "close", shiftId: shift, countedCash: 10000, closingPhotos: till.closingPhotos } } }];
+          cursor.update(state);
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => { db.close(); resolve(); }; tx.onabort = () => reject(tx.error);
+    };
+  }), { waiting, shift: till.id, png: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" });
+  await page.reload();
+  await page.getByRole("button", { name: "Shifts", exact: true }).click();
+  await page.getByRole("button", { name: /Saturday market/ }).first().click();
+  const closing = page.getByRole("region", { name: "Closing booth photos", exact: true });
+  await closing.scrollIntoViewIfNeeded();
+  await expect(closing.getByRole("button", { name: "View closing booth photos 1", exact: true })).toBeVisible();
+  expect(asked).not.toContain("/api/proofs/" + waiting);
+});

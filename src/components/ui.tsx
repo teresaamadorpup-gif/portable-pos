@@ -249,6 +249,14 @@ export function useProof() {
   return useContext(ProofContext);
 }
 
+/** The same list until its contents change. Every sync hands screens a new copy, which would load the photos again. */
+export function useSameList(list: string[]) {
+  const [held, setHeld] = useState(list);
+  if (held === list || (held.length === list.length && held.every((item, i) => item === list[i]))) return held;
+  setHeld(list);
+  return list;
+}
+
 /** A square photo slot. Tap to take or choose a photo; it shrinks and uploads it. */
 export function PhotoPicker({
   value,

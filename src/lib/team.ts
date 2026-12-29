@@ -34,7 +34,8 @@ export function isOnShift(booking: Pick<Booking, "staff"> | undefined, memberId:
 }
 
 export type PlanCommand =
-  | { action: "invite"; name: string; email: string; rate: number }
+  /** One id per opened form, so sending it again after a lost reply is still one person. */
+  | { action: "invite"; id?: string; name: string; email: string; rate: number }
   | { action: "member"; memberId: string; name?: string; rate: number; owner?: boolean }
   | { action: "removeMember"; memberId: string }
   | { action: "leaveTeam"; businessId: string; memberId: string }
@@ -172,14 +173,21 @@ export function applyPlan(plan: Plan, me: Me, cmd: PlanCommand, now = Date.now()
       check(!email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), "Check their email address.");
       const existing = email ? members.find((m) => normalEmail(m.email) === email) : undefined;
       check(!existing?.joined, "Someone on the team already uses that email.", 409);
-      if (existing) return plan;
+      const id = cmd.id ?? inviteId ?? crypto.randomUUID();
+      const again = members.find((m) => m.id === id);
+      if (again?.joined || (existing && existing !== again)) return plan;
+      if (again) {
+        // The form may have been corrected before it was sent again. A link emailed to another address stops working.
+        const inviteCode = again.email && normalEmail(again.email) !== email ? newInviteCode() : again.inviteCode;
+        return { ...plan, members: members.map((m) => (m === again ? { ...m, name: cmd.name.trim(), email, rate: cmd.rate, inviteCode } : m)) };
+      }
       check(members.length < 100, "A team can have up to 100 people.");
       return {
         ...plan,
         members: [
           ...members,
           {
-            id: inviteId ?? crypto.randomUUID(),
+            id,
             name: cmd.name.trim(),
             email,
             roles: ["cashier", "server"],

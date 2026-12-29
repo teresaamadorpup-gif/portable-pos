@@ -64,3 +64,50 @@ test("a business added online and retried offline is added once", { skip }, asyn
   await queueCommand(user, { action: "createBusiness", ...setup });
   assert.deepEqual((await replay()).businesses?.map((b) => b.name), ["Retry", "Second"]);
 });
+
+test("an invite sent again with the same id is one person, with what the form says now", { skip }, async () => {
+  const { call } = await start();
+  const invite = { action: "invite", id: crypto.randomUUID(), name: "Pat", email: "", rate: 450 };
+  const people = (data: RegisterResponse) => data.team!.filter((m) => m.id !== data.me!.memberId).map(({ id, name, email, rate }) => ({ id, name, email, rate }));
+  const first = await call(invite);
+  const code = first.team!.find((m) => m.id === invite.id)?.inviteCode;
+  assert.ok(code);
+  const again = await call({ ...invite, name: "Pat Cruz", email: "pat@example.test", rate: 500 });
+  assert.deepEqual(people(again), [{ id: invite.id, name: "Pat Cruz", email: "pat@example.test", rate: 500 }]);
+  // A link that was already shared keeps working.
+  assert.equal(again.team!.find((m) => m.id === invite.id)!.inviteCode, code);
+
+  // Two people can still share a name.
+  const other = await call({ ...invite, id: crypto.randomUUID() });
+  assert.equal(people(other).length, 2);
+
+  await runCommand(crypto.randomUUID(), { action: "acceptInvite", code });
+  const joined = await call({ ...invite, name: "Someone else" });
+  assert.equal(people(joined).length, 2);
+  assert.equal(joined.team!.find((m) => m.id === invite.id)!.name, again.team!.find((m) => m.id === invite.id)!.name);
+});
+
+test("an invite saved online and retried offline is one person, with no link until it syncs", { skip }, async () => {
+  const { user, call, replay } = await start();
+  const invite = { action: "invite" as const, id: crypto.randomUUID(), name: "Pat", email: "", rate: 450 };
+  await call(invite);
+  await queueCommand(user, { ...invite, pin });
+  const waiting = (await loadRegister(user)).team!.filter((m) => !m.joined);
+  assert.deepEqual(waiting.map((m) => [m.id, m.inviteCode]), [[invite.id, undefined]]);
+  const saved = (await replay()).team!.filter((m) => !m.joined);
+  assert.deepEqual(saved.map((m) => m.id), [invite.id]);
+  assert.ok(saved[0].inviteCode);
+});
+
+test("correcting the email on a retried invite stops the link sent to the first address", { skip }, async () => {
+  const { call } = await start();
+  const invite = { action: "invite", id: crypto.randomUUID(), name: "Pat", email: "typo@example.test", rate: 450 };
+  const pending = (data: RegisterResponse) => data.team!.filter((m) => !m.joined);
+  const [first] = pending(await call(invite));
+  const [same] = pending(await call(invite));
+  assert.equal(same.inviteCode, first.inviteCode);
+  const [fixed] = pending(await call({ ...invite, email: "pat@example.test" }));
+  assert.equal(fixed.email, "pat@example.test");
+  await assert.rejects(runCommand(crypto.randomUUID(), { action: "acceptInvite", code: first.inviteCode }), /used or removed|no longer|new one/);
+  await runCommand(crypto.randomUUID(), { action: "acceptInvite", code: fixed.inviteCode });
+});

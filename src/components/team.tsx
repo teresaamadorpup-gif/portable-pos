@@ -139,13 +139,15 @@ function MemberSheet({
   /** A pending invite's link. */
   link?: string;
   currency: string;
-  onSave: (input: { name: string; email: string; rate: number; owner?: boolean; photo?: string | null }) => Promise<boolean>;
+  onSave: (input: { id?: string; name: string; email: string; rate: number; owner?: boolean; photo?: string | null }) => Promise<boolean>;
   onResend?: () => Promise<boolean>;
   onRemove?: () => Promise<boolean>;
   /** Set when the owner views a co-owner: hand them the business. */
   onTransfer?: { owner: string; business: string; blockedReason?: string; run: () => Promise<boolean> };
   onClose: () => void;
 }) {
+  // Kept while this form is open, so trying again after a lost reply is still one invite.
+  const [newId] = useState(() => crypto.randomUUID());
   const [name, setName] = useState(member?.name ?? "");
   const [email, setEmail] = useState(member?.email ?? "");
   const [rate, setRate] = useState(member && member.rate ? amountText(member.rate, currency) : "");
@@ -189,6 +191,7 @@ function MemberSheet({
             onClick={() =>
               void run(() =>
                 onSave({
+                  ...(member ? {} : { id: newId }),
                   name: name.trim(),
                   email: email.trim(),
                   rate: rate.trim() ? parseMoney(rate, currency) : 0,

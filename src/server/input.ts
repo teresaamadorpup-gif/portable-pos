@@ -284,6 +284,7 @@ const ownerPin = pin;
 export const planCommand = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("invite"),
+    id: z.uuid().optional(),
     name,
     email: z.string().trim().max(254),
     rate: amount,

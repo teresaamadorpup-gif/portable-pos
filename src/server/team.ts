@@ -308,7 +308,7 @@ export async function runPlan(
     else if (JSON.stringify(old) !== JSON.stringify(m))
       await tx
         .update(members)
-        .set({ name: m.name, roles: ["cashier", "server"], rate: m.rate, owner: m.owner })
+        .set({ name: m.name, email: m.email, ...(m.inviteCode ? { inviteCode: m.inviteCode } : {}), roles: ["cashier", "server"], rate: m.rate, owner: m.owner })
         .where(eq(members.id, m.id));
   }
   if (JSON.stringify(after.organizers) !== JSON.stringify(before.organizers))

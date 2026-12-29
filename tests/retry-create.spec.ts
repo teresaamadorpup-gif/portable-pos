@@ -1,9 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "../src/server/db";
 import { RegisterError } from "../src/server/errors";
 import { runCommand } from "../src/server/register";
-import { bookings, businesses } from "../src/server/schema";
+import { bookings, businesses, members } from "../src/server/schema";
 
 /**
  * The real form against the real server code: the request is saved, its reply is dropped,
@@ -72,6 +72,8 @@ async function enterPin(page: Page) {
 
 const savedShifts = (businessId: string) => getDb().select({ id: bookings.id }).from(bookings).where(eq(bookings.businessId, businessId));
 const savedBusinesses = (userId: string) => getDb().select({ name: businesses.name }).from(businesses).where(eq(businesses.ownerId, userId));
+const savedInvites = (businessId: string) => getDb().select({ id: members.id, name: members.name }).from(members)
+  .where(and(eq(members.businessId, businessId), isNull(members.userId)));
 const lostReply = (page: Page) => page.getByText(/Couldn't confirm the save/);
 
 async function openShiftForm(page: Page, item: string, title: string) {
@@ -161,4 +163,35 @@ test("a business retried offline after a lost reply is added once", async ({ pag
   await context.setOffline(false);
   await expect(page.getByRole("region", { name: "Register sync" })).toHaveCount(0);
   expect(await savedBusinesses(userId)).toHaveLength(2);
+});
+
+async function openInviteForm(page: Page) {
+  await page.getByRole("dialog", { name: "Invite to the team" }).getByRole("button", { name: /Invite one person/ }).click();
+  return page.getByRole("dialog", { name: "Invite someone" });
+}
+
+test("an invite without an email retried after a lost reply adds one person", async ({ page }) => {
+  const { businessId } = await signIn(page, "invite");
+  await page.getByRole("button", { name: "Account and settings" }).click();
+  await page.getByRole("button", { name: /^Team\b/ }).click();
+  await page.getByRole("button", { name: "Invite", exact: true }).click();
+  const form = await openInviteForm(page);
+  await form.getByRole("textbox", { name: "Name", exact: true }).fill("Pat");
+  await form.getByRole("button", { name: "Create", exact: true }).click();
+  await enterPin(page);
+  await expect(lostReply(page)).toBeVisible();
+  expect(await savedInvites(businessId)).toHaveLength(1);
+
+  await form.getByRole("button", { name: "Create", exact: true }).click();
+  await enterPin(page);
+  await expect(form).toHaveCount(0);
+  expect(await savedInvites(businessId)).toHaveLength(1);
+
+  // The next form is another person, even with the same name.
+  await page.getByRole("dialog", { name: "Pat", exact: true }).getByRole("button", { name: "Close", exact: true }).click();
+  const next = await openInviteForm(page);
+  await next.getByRole("textbox", { name: "Name", exact: true }).fill("Pat");
+  await next.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(next).toHaveCount(0);
+  expect(await savedInvites(businessId)).toHaveLength(2);
 });

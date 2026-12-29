@@ -546,7 +546,7 @@ export function projectAction(state: RegisterState, input: OwnerAction, operatio
         };
         const plan = applyPlan(before, me, input, Date.now(), operation?.id);
         if (operation && input.action === "invite") {
-          const invite = plan.members.find((m) => m.id === operation.id);
+          const invite = plan.members.find((m) => m.id === (input.id ?? operation.id));
           if (invite) delete invite.inviteCode;
         }
         checkOpenShiftRoster(before, plan, before.bookings.filter((booking) =>

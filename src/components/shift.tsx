@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ComponentProps, type CSSProperties } from "react";
+import { useEffect, useState, type ComponentProps, type CSSProperties } from "react";
 import { CalendarDays, Check, ChevronDown, ChevronRight, ClipboardCheck, ClipboardList, FileText, Wallet } from "lucide-react";
 import type { Booking, ClosingNeed, ClosingNeedInput, ExpenseInput, RegisterState, Shift } from "@/lib/types";
 import { lastClosedShift, openingStockModel, rentExpenseProblem, shiftTotals, stockLeft, stockReplay } from "@/lib/domain";
@@ -26,7 +26,9 @@ import { ShiftStrip } from "./sell";
 import { ByPayment, ItemsSold, SalesSheet, shiftReceipts } from "./insights";
 import { SalesFigure } from "./booking-sales";
 import { AddButton } from "./add-menu";
+import { useDraft, useDraftState, type Draft } from "./draft";
 import { shiftKey } from "@/lib/sales-filter";
+import { clearDrafts } from "@/lib/register-store";
 import { isOnShift, OPEN_EARLY, startProblem, upcomingBookings } from "@/lib/team";
 import { shiftName } from "@/lib/shift-name";
 import { blocked, type Reason } from "@/lib/reject";
@@ -208,7 +210,13 @@ function NoShift({
   );
 }
 
-function OpenShift({
+function OpenShift({ register, ...props }: Omit<ComponentProps<typeof OpenShiftForm>, "draft"> & { register: string }) {
+  const draft = useDraft(register, props.state.business!.id, "open:" + props.booking.id);
+  return draft && <OpenShiftForm {...props} draft={draft} />;
+}
+
+function OpenShiftForm({
+  draft,
   state,
   booking,
   onOpen,
@@ -216,6 +224,7 @@ function OpenShift({
   onJoin,
   onBack,
 }: {
+  draft: Draft;
   state: RegisterState;
   booking: Booking;
   onOpen: (opening: Opening) => Promise<void>;
@@ -229,17 +238,19 @@ function OpenShift({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmJoin, setConfirmJoin] = useState(false);
-  const [openingPhotos, setOpeningPhotos] = useState<string[]>([]);
+  const [openingPhotos, setOpeningPhotos] = useDraftState<string[]>(draft, "photos", []);
   const [photosBusy, setPhotosBusy] = useState(false);
   const previous = lastClosedShift(state.shifts, state.bookings, booking);
   const { items: tracked, limits, carried } = openingStockModel(state.menu, business.settings.stockItems, previous);
   const checklist = business.settings.checklist ?? [];
   const saved = Object.fromEntries(tracked.flatMap((i) => (i.onHand === undefined ? [] : [[i.id, i.onHand]])));
   const defaults = Object.fromEntries(Object.entries(carried).map(([id, amount]) => [id, String(amount)]));
-  const [counting, setCounting] = useState(false);
-  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [counting, setCounting] = useDraftState(draft, "counting", false);
+  const [edits, setEdits] = useDraftState<Record<string, string>>(draft, "counts", {});
   const counts = { ...defaults, ...edits };
-  const [checked, setChecked] = useState<string[]>([]);
+  const [ticked, setChecked] = useDraftState<string[]>(draft, "checked", []);
+  // An owner may have removed an item since it was ticked.
+  const checked = ticked.filter((id) => checklist.some((c) => c.id === id));
   const value = cash.amount;
   const unticked = checklist.filter((c) => !checked.includes(c.id)).length;
   const uncounted = tracked.filter((i) => limits.has(i.id) && carried[i.id] === undefined && countOf(edits[i.id]) === undefined).length;
@@ -287,7 +298,7 @@ function OpenShift({
           <BookingRow booking={booking} state={state} />
         </div>
       </div>
-      <CashCounter currency={currency} label="Starting cash" onChange={setCash} />
+      <CashCounter currency={currency} label="Starting cash" onChange={setCash} draft={draft} />
       {tracked.length > 0 && (
         <OptionalStockCount
           title="Opening stock"
@@ -381,6 +392,7 @@ function OpenShift({
                 checked,
                 bookingId: booking.id,
               });
+              await draft.clear();
               if (origin) celebrate(origin);
               else buzz.success();
             } catch (e) {
@@ -406,7 +418,13 @@ function OpenShift({
   );
 }
 
-export function CloseSheet({
+export function CloseSheet({ register, ...props }: Omit<ComponentProps<typeof CloseShiftForm>, "draft"> & { register: string }) {
+  const draft = useDraft(register, props.state.business!.id, "close:" + props.shift.id);
+  return draft && <CloseShiftForm {...props} draft={draft} />;
+}
+
+function CloseShiftForm({
+  draft,
   shift,
   state,
   expected,
@@ -415,6 +433,7 @@ export function CloseSheet({
   onClose,
   onDismiss,
 }: {
+  draft: Draft;
   shift: Shift;
   state: RegisterState;
   expected: number;
@@ -424,10 +443,10 @@ export function CloseSheet({
   onDismiss: () => void;
 }) {
   const [cash, setCash] = useState<CashValue>({});
-  const [counting, setCounting] = useState(false);
-  const [counts, setCounts] = useState<Record<string, string>>({});
-  const [closingPhotos, setClosingPhotos] = useState<string[]>([]);
-  const [needed, setNeeded] = useState<ClosingNeedInput[]>([]);
+  const [counting, setCounting] = useDraftState(draft, "counting", false);
+  const [counts, setCounts] = useDraftState<Record<string, string>>(draft, "counts", {});
+  const [closingPhotos, setClosingPhotos] = useDraftState<string[]>(draft, "photos", []);
+  const [needed, setNeeded] = useDraftState<ClosingNeedInput[]>(draft, "needed", []);
   const [photosBusy, setPhotosBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -453,7 +472,7 @@ export function CloseSheet({
     <Sheet
       title="Close shift"
       onClose={onDismiss}
-      busy={busy}
+      busy={busy || photosBusy}
       footer={
         <div className="stack gap-8">
           {counted !== undefined && (
@@ -478,7 +497,10 @@ export function CloseSheet({
                   ...(cash.count ? { closingCount: cash.count } : {}),
                   ...(Object.keys(closingStock).length ? { closingStock } : {}),
                 };
-                if (await withPin((pin) => onClose(closing, pin))) onDismiss();
+                if (await withPin((pin) => onClose(closing, pin))) {
+                  await draft.clear();
+                  onDismiss();
+                }
               } catch (e) {
                 setError(errorText(e));
               } finally {
@@ -504,7 +526,7 @@ export function CloseSheet({
       {rentProblem && <p className="label">{rentProblem}</p>}
       <div className="stack gap-10">
         <p className="group-title">Cash on hand</p>
-        <CashCounter currency={currency} label="Cash on hand" onChange={setCash} />
+        <CashCounter currency={currency} label="Cash on hand" onChange={setCash} draft={draft} />
       </div>
       {tracked.length > 0 && (
         <OptionalStockCount
@@ -546,8 +568,11 @@ export function ShiftScreen({
   openingId,
   sellLabel,
   editor,
+  register,
   ...scheduleProps
 }: ScheduleProps & {
+  /** The register key that unfinished counts are saved under. */
+  register: string;
   onOpen: (opening: Opening) => Promise<void>;
   onJoin?: (shiftId: string) => Promise<void>;
   onClose: (closing: CloseInput, pin: string) => Promise<void>;
@@ -613,6 +638,14 @@ export function ShiftScreen({
   ]
     .filter((s) => s.closedAt)
     .sort((a, b) => b.number - a.number);
+  // A till opened or closed on another phone leaves this phone's unfinished counts behind.
+  const finished = state.shifts.flatMap((s) => [
+    ...(s.bookingId ? ["open:" + s.bookingId] : []),
+    ...(s.closedAt && s.id !== shift?.id ? ["close:" + s.id] : []),
+  ]).join("\n");
+  useEffect(() => {
+    void clearDrafts(register, business.id, new Set(finished.split("\n"))).catch(() => {});
+  }, [register, business.id, finished]);
   const justClosed = closedId ? history.find((s) => s.id === closedId) : undefined;
   const time = new Intl.DateTimeFormat("en", {
     timeZone: business.timeZone,
@@ -808,6 +841,7 @@ export function ShiftScreen({
         startingBooking ? (
           <OpenShift
             key={startingBooking.id}
+            register={register}
             state={state}
             booking={startingBooking}
             onOpen={onOpen}
@@ -852,6 +886,7 @@ export function ShiftScreen({
       {closingTill && (
         <CloseSheet
           key={closingTill.id}
+          register={register}
           shift={closingTill}
           state={state}
           expected={shiftTotals(closingTill, state.sales, expenses).expectedCash}

@@ -6,12 +6,16 @@ import {
   cacheBusinessRegister,
   cancelClose,
   checkout,
+  clearDraft,
+  clearDrafts,
   clearRegister,
   editExpense,
   loadRegister,
   logExpense,
   mergeServer,
+  readDraft,
   saveCart,
+  saveDraftField,
   setAvailability,
 } from "../src/lib/register-store";
 import { defaultSettings } from "../src/lib/settings";
@@ -216,4 +220,28 @@ test("an offline expense edit survives a refresh and a concurrent removal wins",
   assert.deepEqual((await mergeServer(key, remote)).expenses, [removed]);
   assert.deepEqual((await mergeServer(key, remote, [edited.pending[1].id])).pending, []);
   await assert.rejects(editExpense(key, original.id, changes), /no longer on the open shift/);
+});
+
+test("unfinished shift counts stay on this device until submitted, finished elsewhere, or signed out", async () => {
+  const key = crypto.randomUUID();
+  await loadRegister(key);
+  const save = (name: string, field: string, value: unknown) => saveDraftField(key, "shop", name, field, value);
+  await save("close:1", "counts", { milk: "4" });
+  await save("close:1", "counts", { milk: "4.5" });
+  await save("close:1", "photos", ["data:image/png;base64,AA"]);
+  await save("close:10", "counts", { milk: "9" });
+  await save("open:2", "checked", ["qr"]);
+  assert.deepEqual(await readDraft(key, "shop", "close:1"), { counts: { milk: "4.5" }, photos: ["data:image/png;base64,AA"] });
+  assert.deepEqual(await readDraft(key, "other", "close:1"), {});
+
+  await clearDraft(key, "shop", "close:1");
+  assert.deepEqual(await readDraft(key, "shop", "close:1"), {});
+  assert.deepEqual(await readDraft(key, "shop", "close:10"), { counts: { milk: "9" } });
+
+  await clearDrafts(key, "shop", new Set(["open:2"]));
+  assert.deepEqual(await readDraft(key, "shop", "open:2"), {});
+  assert.deepEqual(await readDraft(key, "shop", "close:10"), { counts: { milk: "9" } });
+
+  await clearRegister(key);
+  assert.deepEqual(await readDraft(key, "shop", "close:10"), {});
 });

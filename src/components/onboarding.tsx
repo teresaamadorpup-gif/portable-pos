@@ -162,6 +162,7 @@ export function Onboarding({
         form = (
           <PracticePinProvider>
             <CloseSheet
+              register={practiceKey}
               shift={till}
               state={practice}
               expected={shiftTotals(till, practice.sales, expenses).expectedCash}

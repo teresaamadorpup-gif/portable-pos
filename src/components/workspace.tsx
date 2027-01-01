@@ -1292,6 +1292,7 @@ export function Workspace() {
         case "shift":
           page = (
             <ShiftScreen
+              register={key!}
               state={state} online={online} demo={demo} openingId={screen.openingId}
               onStart={(openingId) => open({ tab: "shift", openingId })}
               onBack={back}

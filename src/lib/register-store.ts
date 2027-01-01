@@ -195,6 +195,56 @@ export async function saveDownload(key: string, businessId: string, resource: st
   });
 }
 
+function draftRange(key: string, businessId: string, name: string) {
+  const prefix = [key, businessId, "draft", name];
+  return IDBKeyRange.bound(prefix, [...prefix, []]);
+}
+
+/** Unfinished form entries stay on this device, one record per field so typing doesn't rewrite the photos. */
+export async function readDraft(key: string, businessId: string, name: string): Promise<Record<string, unknown>> {
+  const tx = await begin([SETTINGS], "readonly");
+  const values: Record<string, unknown> = {};
+  const request = tx.objectStore(SETTINGS).openCursor(draftRange(key, businessId, name));
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (!cursor) return;
+    values[String((cursor.key as IDBValidKey[])[4])] = cursor.value;
+    cursor.continue();
+  };
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve(values);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function writeDraft(write: (store: IDBObjectStore) => void) {
+  const tx = await begin([SETTINGS], "readwrite");
+  write(tx.objectStore(SETTINGS));
+  return new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+export function saveDraftField(key: string, businessId: string, name: string, field: string, value: unknown) {
+  return writeDraft((store) => store.put(value, [key, businessId, "draft", name, field]));
+}
+
+export function clearDraft(key: string, businessId: string, name: string) {
+  return writeDraft((store) => store.delete(draftRange(key, businessId, name)));
+}
+
+/** Drafts for forms another device has already submitted. */
+export function clearDrafts(key: string, businessId: string, names: Set<string>) {
+  const prefix = [key, businessId, "draft"];
+  return writeDraft((store) => {
+    const request = store.getAllKeys(IDBKeyRange.bound(prefix, [...prefix, []]));
+    request.onsuccess = () => {
+      for (const id of request.result) if (names.has(String((id as IDBValidKey[])[3]))) store.delete(id);
+    };
+  });
+}
+
 const serverFields = ["business", "me", "menu", "shift", "soldOut", "sales", "shifts", "expenses", "bookings", "team", "organizers"] as const;
 
 /** A change made on this phone has to be checked against the server's copy before "nothing changed" can be trusted. */

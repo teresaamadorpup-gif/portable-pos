@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Minus, Plus } from "lucide-react";
 import { countTotal, denominationPhoto, denominations, type CashCount } from "@/lib/cash";
 import { amountText, parseMoney } from "@/lib/domain";
+import { useDraftState, type Draft } from "./draft";
 import { buzz, formatMoney, MoneyField } from "./ui";
 
 export interface CashValue {
@@ -23,22 +24,25 @@ export function CashCounter({
   initial,
   initialAmount,
   label,
+  draft,
 }: {
   currency: string;
   onChange: (value: CashValue) => void;
   initial?: CashCount;
   initialAmount?: number;
   label: string;
+  /** Keeps what was counted when the form closes before it's submitted. */
+  draft?: Draft;
 }) {
-  const [mode, setMode] = useState<"count" | "total">(initialAmount !== undefined && !initial ? "total" : "count");
-  const [qty, setQty] = useState<Record<string, string>>(() =>
+  const [mode, setMode] = useDraftState<"count" | "total">(draft, "cashMode", initialAmount !== undefined && !initial ? "total" : "count");
+  const [qty, setQty] = useDraftState<Record<string, string>>(draft, "cashCount", () =>
     Object.fromEntries(Object.entries(initial ?? {}).map(([k, v]) => [k, String(v)])),
   );
-  const [extra, setExtra] = useState<number[]>(() => {
+  const [extra, setExtra] = useDraftState<number[]>(draft, "cashExtra", () => {
     const known = new Set(denominations(currency).map((d) => d.value));
     return Object.keys(initial ?? {}).map(Number).filter((v) => !known.has(v));
   });
-  const [text, setText] = useState(() => initialAmount === undefined ? "" : amountText(initialAmount, currency));
+  const [text, setText] = useDraftState(draft, "cashTotal", () => initialAmount === undefined ? "" : amountText(initialAmount, currency));
   const [adding, setAdding] = useState(false);
   const [newValue, setNewValue] = useState("");
   const [addError, setAddError] = useState("");
